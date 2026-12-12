@@ -1,0 +1,52 @@
+# --- Secrets / environment ---------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Python / Django ---------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+# Local uploads and collected static files (candidate resumes must never be
+# committed to git)
+backend/media/
+backend/staticfiles/
+media/
+staticfiles/
+db.sqlite3
+
+# --- Node / Next.js ----------------------------------------------------------
+node_modules/
+.next/
+out/
+.vercel/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+*.tsbuildinfo
+next-env.d.ts
+
+# --- Tooling / editors / OS --------------------------------------------------
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Logs / misc -------------------------------------------------------------
+*.log
+tmp/

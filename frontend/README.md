@@ -1,0 +1,31 @@
+# HireLens AI — Frontend
+
+Next.js (App Router) + React + TypeScript + Tailwind CSS dashboard for HireLens AI.
+Bright, minimalist, teal-accent design with an optional dark theme toggle (class strategy).
+
+## Run
+
+```bash
+npm install
+cp .env.example .env.local   # set NEXT_PUBLIC_API_URL if the API is not on localhost:8000
+npm run dev                  # http://localhost:3000
+```
+
+Scripts: `dev`, `build`, `start`, `lint`, `typecheck`, `test` (vitest unit tests for score formatting).
+
+## API contract
+
+Base URL comes from `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`).
+Auth token is stored in `localStorage` and sent as `Authorization: Token <token>`.
+
+- `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
+- `GET /api/dashboard/stats`
+- `GET/POST /api/candidates/…` (list accepts a bare array or `{results: []}`), upload, detail, status PATCH, evaluate
+- `GET/POST /api/jobs/`, job detail, `POST /api/jobs/{id}/match/{candidate_id}/`
+- `GET /api/settings/`
+
+Demo login (sample data): `demo@hirelens.local` / `DemoPass123!` — also shown on the login page.
+
+## Routes
+
+`/` overview · `/login` · `/register` · `/candidates` · `/candidates/[id]` · `/upload` · `/jobs` · `/jobs/[id]` · `/settings`

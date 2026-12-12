@@ -1,0 +1,188 @@
+# HireLens AI — local development / single-host stack.
+#
+# Usage:
+#   cp .env.example .env        # then fill in real values (never commit .env)
+#   docker compose up --build
+#
+# Services:
+#   frontend  Next.js dashboard            http://localhost:3000
+#   backend   Django REST API (gunicorn)   http://localhost:8000
+#   worker    Celery worker (resume parsing / evaluation / matching jobs)
+#   db        PostgreSQL 16
+#   redis     Redis 7 (Celery broker + result backend)
+#
+# Notes:
+# - DATABASE_URL / REDIS_URL are forced to the in-compose service names below,
+#   so the same .env can also be used for manual (non-Docker) runs where those
+#   URLs point at localhost.
+# - NEXT_PUBLIC_API_URL is baked into the frontend at BUILD time (Next.js
+#   public env vars). Changing it requires `docker compose build frontend`.
+# - The backend container runs migrations on start. That is convenient for
+#   local/demo use; in production run migrations as a separate release step
+#   (see README "Production deployment plan").
+
+name: hirelens-ai
+
+x-backend-env: &backend-env
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
+  DJANGO_DEBUG: ${DJANGO_DEBUG:-false}
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
+  DATABASE_URL: postgres://${POSTGRES_USER:-hirelens}:${POSTGRES_PASSWORD:-hirelens_local_only}@db:5432/${POSTGRES_DB:-hirelens}
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/1
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+  INBOUND_EMAIL_SECRET: ${INBOUND_EMAIL_SECRET:-}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
+  CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-http://localhost:3000}
+  DJANGO_WSGI_MODULE: ${DJANGO_WSGI_MODULE:-config.wsgi}
+  CELERY_APP: ${CELERY_APP:-config}
+  # Object storage (optional; empty = local media volume). See .env.example.
+  AWS_STORAGE_BUCKET_NAME: ${AWS_STORAGE_BUCKET_NAME:-}
+  AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+  AWS_S3_REGION_NAME: ${AWS_S3_REGION_NAME:-auto}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hirelens}
+      POSTGRES_USER: ${POSTGRES_USER:-hirelens}
+      # Local-only default. Override in .env; never use this in production.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hirelens_local_only}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-hirelens} -d $${POSTGRES_DB:-hirelens}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: hirelens-backend:local
+    restart: unless-stopped
+    # Migrate, then serve. Gunicorn tuning via WEB_CONCURRENCY / WEB_THREADS.
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             exec gunicorn $${DJANGO_WSGI_MODULE:-config.wsgi}:application
+             --bind 0.0.0.0:$${PORT:-8000}
+             --workers $${WEB_CONCURRENCY:-3}
+             --threads $${WEB_THREADS:-2}
+             --timeout $${GUNICORN_TIMEOUT:-120}
+             --graceful-timeout 30
+             --access-logfile - --error-logfile -"
+    environment:
+      <<: *backend-env
+      PORT: "8000"
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
+      WEB_THREADS: ${WEB_THREADS:-2}
+      GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      # Uploaded resumes (local storage mode). Shared with the worker.
+      - media_data:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # TCP check only, so the stack is not marked unhealthy before the
+      # /api/health/ endpoint exists. CD uses the HTTP health endpoint.
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; socket.create_connection(('127.0.0.1', 8000), 3).close()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: hirelens-backend:local
+    restart: unless-stopped
+    command: >
+      sh -c "exec celery -A $${CELERY_APP:-config} worker
+             --loglevel=$${CELERY_LOG_LEVEL:-info}
+             --concurrency=$${CELERY_CONCURRENCY:-2}"
+    environment:
+      <<: *backend-env
+      CELERY_LOG_LEVEL: ${CELERY_LOG_LEVEL:-info}
+      CELERY_CONCURRENCY: ${CELERY_CONCURRENCY:-2}
+    volumes:
+      - media_data:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # Browser-visible API URL, baked in at build time.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    image: hirelens-frontend:local
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+volumes:
+  postgres_data:
+  redis_data:
+  media_data:

@@ -1,0 +1,106 @@
+import type { AuthResponse, Candidate, DashboardStats, Evaluation, Job, Match, Settings } from "./types";
+
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const TOKEN_KEY = "hirelens_token";
+
+export function getToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(TOKEN_KEY);
+}
+export function setToken(token: string | null) {
+  if (typeof window === "undefined") return;
+  if (token) window.localStorage.setItem(TOKEN_KEY, token);
+  else window.localStorage.removeItem(TOKEN_KEY);
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
+}
+
+function errorMessage(data: unknown, status: number): string {
+  if (data && typeof data === "object") {
+    const d = data as Record<string, unknown>;
+    for (const key of ["detail", "error", "message", "non_field_errors"]) {
+      const v = d[key];
+      if (typeof v === "string") return v;
+      if (Array.isArray(v) && v.length) return String(v[0]);
+    }
+    const first = Object.entries(d)[0];
+    if (first) {
+      const [k, v] = first;
+      const msg = Array.isArray(v) ? String(v[0]) : typeof v === "string" ? v : "";
+      if (msg) return `${k.replace(/_/g, " ")}: ${msg}`;
+    }
+  }
+  if (status === 401) return "Your session has expired. Please sign in again.";
+  if (status === 0) return "Could not reach the HireLens API. Check that the backend is running.";
+  return `Request failed (${status}). Please try again.`;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const isForm = typeof FormData !== "undefined" && init.body instanceof FormData;
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      ...init,
+      headers: {
+        ...(isForm ? {} : { "Content-Type": "application/json" }),
+        ...(token ? { Authorization: `Token ${token}` } : {}),
+        ...(init.headers || {}),
+      },
+    });
+  } catch {
+    throw new ApiError(errorMessage(null, 0), 0);
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) { try { data = JSON.parse(text); } catch { data = text; } }
+  if (!res.ok) throw new ApiError(errorMessage(data, res.status), res.status);
+  return data as T;
+}
+
+/** Accept a bare list or a paginated {results: []} envelope. */
+export function asList<T>(data: T[] | { results?: T[] } | null | undefined): T[] {
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.results)) return data.results;
+  return [];
+}
+
+export const api = {
+  register: (body: { email: string; password: string; name: string; company_name: string }) =>
+    request<AuthResponse>("/api/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  login: (body: { email: string; password: string }) =>
+    request<AuthResponse>("/api/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  me: () => request<{ user: AuthResponse["user"]; workspace: AuthResponse["workspace"]; role?: string }>("/api/auth/me"),
+
+  dashboard: () => request<DashboardStats>("/api/dashboard/stats"),
+
+  candidates: async (params: { search?: string; status?: string; source?: string; ordering?: string } = {}) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v) q.set(k, v); });
+    const qs = q.toString();
+    return asList(await request<Candidate[] | { results: Candidate[] }>(`/api/candidates/${qs ? `?${qs}` : ""}`));
+  },
+  candidate: (id: string) => request<Candidate>(`/api/candidates/${id}/`),
+  updateCandidateStatus: (id: string | number, status: string) =>
+    request<Candidate>(`/api/candidates/${id}/`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  evaluateCandidate: (id: string | number) =>
+    request<Evaluation>(`/api/candidates/${id}/evaluate/`, { method: "POST", body: JSON.stringify({}) }),
+  uploadCandidate: (file: File, opts: { job_id?: string; name?: string } = {}) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (opts.job_id) form.append("job_id", opts.job_id);
+    if (opts.name?.trim()) form.append("name", opts.name.trim());
+    return request<Candidate>("/api/candidates/upload/", { method: "POST", body: form });
+  },
+
+  jobs: async () => asList(await request<Job[] | { results: Job[] }>("/api/jobs/")),
+  job: (id: string) => request<Job>(`/api/jobs/${id}/`),
+  createJob: (body: Partial<Job>) => request<Job>("/api/jobs/", { method: "POST", body: JSON.stringify(body) }),
+  matchCandidate: (jobId: string | number, candidateId: string | number) =>
+    request<Match>(`/api/jobs/${jobId}/match/${candidateId}/`, { method: "POST", body: JSON.stringify({}) }),
+
+  settings: () => request<Settings>("/api/settings/"),
+};
