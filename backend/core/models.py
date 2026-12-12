@@ -114,6 +114,13 @@ class Evaluation(models.Model):
     interview_questions = models.JSONField(default=list)
     method = models.CharField(max_length=20, choices=Method.choices, default=Method.LOCAL_FALLBACK)
     model_name = models.CharField(max_length=200, blank=True)
+    # sha256(resume_sha256 + model + prompt_version); cache hits reuse a
+    # prior Groq evaluation in the same workspace at zero API cost.
+    cache_key = models.CharField(max_length=64, blank=True, db_index=True)
+    prompt_version = models.CharField(max_length=100, blank=True)
+    usage = models.JSONField(default=dict)
+    estimated_cost_usd = models.FloatField(default=0)
+    evidence_verification = models.JSONField(default=dict)
     error = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

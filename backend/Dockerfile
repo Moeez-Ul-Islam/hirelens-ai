@@ -4,10 +4,11 @@
 #   Worker: celery -A config worker ...   (compose `worker` service)
 #
 # Build:  docker build -t hirelens-backend ./backend
-# Optional static collection at build time:
-#         docker build --build-arg COLLECTSTATIC=true -t hirelens-backend ./backend
-#         (only if the Django settings serve static files from the image;
-#          a throwaway build-only secret key is used for that step)
+# collectstatic runs at build time by default (WhiteNoise serves the output
+# from the image; a throwaway build-only secret key is used for that step).
+# Disable with --build-arg COLLECTSTATIC=false if static is served elsewhere.
+# Startup: entrypoint.sh serves gunicorn on $PORT; migrations run only when
+# RUN_MIGRATIONS=true. Passing a command (Celery worker) execs it instead.
 
 FROM python:3.12-slim
 
@@ -41,13 +42,14 @@ COPY . .
 
 # Optional: bake collectstatic output into the image. Off by default because
 # local/demo runs do not need it and production may serve static separately.
-ARG COLLECTSTATIC=false
-RUN mkdir -p /app/media /app/staticfiles \
+ARG COLLECTSTATIC=true
+RUN mkdir -p /app/media /app/staticfiles /app/private_media \
     && if [ "$COLLECTSTATIC" = "true" ]; then \
          DJANGO_SECRET_KEY=build-only-not-a-real-secret \
          DJANGO_DEBUG=false \
          python manage.py collectstatic --noinput; \
-       fi
+       fi \
+    && chmod +x /app/entrypoint.sh
 
 # Run as a non-root user; media volume must be writable by it.
 RUN useradd --create-home --uid 10001 app \
@@ -61,6 +63,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
     CMD python -c "import os, socket; socket.create_connection(('127.0.0.1', int(os.environ.get('PORT', '8000'))), 3).close()" || exit 1
 
-# Gunicorn via shell form so DJANGO_WSGI_MODULE / PORT / worker counts can be
-# tuned per environment without rebuilding the image.
-CMD ["sh", "-c", "exec gunicorn ${DJANGO_WSGI_MODULE:-config.wsgi}:application --bind 0.0.0.0:${PORT:-8000} --workers ${WEB_CONCURRENCY:-3} --threads ${WEB_THREADS:-2} --timeout ${GUNICORN_TIMEOUT:-120} --graceful-timeout 30 --access-logfile - --error-logfile -"]
+# Entrypoint: no args = gunicorn on $PORT (migrations only if
+# RUN_MIGRATIONS=true); with args = exec them (Celery worker).
+ENTRYPOINT ["/app/entrypoint.sh"]

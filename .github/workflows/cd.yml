@@ -1,22 +1,28 @@
-# HireLens AI — Continuous Deployment (placeholder, disabled by default)
+# HireLens AI — Continuous Deployment verification (gated)
 #
-# This workflow does NOTHING until a repository admin deliberately enables it:
+# Primary deployment is Vercel Git integration: importing this repo into a
+# Vercel project deploys frontend + backend container as Vercel Services
+# (see vercel.json) on every push to main, with Neon Postgres, private
+# R2/S3 resume storage, and env vars set in the Vercel project. Render
+# (render.yaml) is the alternative backend + worker deployment and also
+# deploys from git via its blueprint.
 #
+# This workflow therefore does not deploy anything itself. When enabled, it
+# verifies the already-deployed production app is healthy after a push, so
+# a broken production deploy is loud instead of silent.
+#
+# Enable it deliberately:
 #   1. Settings -> Secrets and variables -> Actions -> Variables:
 #        ENABLE_CD            = true
-#        PRODUCTION_API_URL   = https://api.your-domain.example
-#        PRODUCTION_WEB_URL   = https://your-domain.example
+#        PRODUCTION_WEB_URL   = https://your-app.vercel.app
+#        PRODUCTION_API_URL   = (optional; defaults to PRODUCTION_WEB_URL,
+#                                correct for same-origin Vercel Services)
 #   2. Settings -> Environments -> create `production`
 #      (add required reviewers there if you want a manual approval gate).
-#   3. Add the secrets listed in the deploy steps below, then replace the
-#      placeholder `echo` steps with your platform's real deploy commands
-#      (see README "Production deployment plan" for the target topology:
-#      Vercel frontend, containerised backend + worker, Neon Postgres,
-#      managed Redis, private R2 bucket for resumes).
 #
-# Until those steps are replaced, enabling ENABLE_CD only builds the images
-# and runs the health check — it does not deploy anything. That is by design:
-# no production deploy should happen by accident from a template.
+# Runtime secrets (DJANGO_SECRET_KEY, DATABASE_URL, REDIS_URL, GROQ_API_KEY,
+# INBOUND_EMAIL_SECRET, storage keys) belong in Vercel/Render env settings,
+# never in this workflow.
 
 name: CD
 
@@ -27,18 +33,14 @@ on:
 
 permissions:
   contents: read
-  # Needed only if you publish images to GitHub Container Registry (ghcr.io).
-  packages: write
 
-# Never run two production deploys at once, and never cancel one mid-flight.
 concurrency:
-  group: production-deploy
+  group: production-verify
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy to production
-    # Hard gate: the whole job is skipped unless ENABLE_CD is exactly "true".
+  verify:
+    name: Verify production deployment
     if: vars.ENABLE_CD == 'true'
     runs-on: ubuntu-latest
     environment:
@@ -48,103 +50,48 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # ---------------------------------------------------------------------
-      # Image build (real). Publishing is a placeholder: uncomment the login
-      # + push once a registry is chosen. Example for GHCR:
-      #   - uses: docker/login-action@v3
-      #     with:
-      #       registry: ghcr.io
-      #       username: ${{ github.actor }}
-      #       password: ${{ secrets.GITHUB_TOKEN }}
-      #   ...then set push: true and tags to
-      #   ghcr.io/<owner>/hirelens-backend:${{ github.sha }} (and frontend).
-      # For another registry, use secrets.REGISTRY_USERNAME /
-      # secrets.REGISTRY_PASSWORD instead.
-      # ---------------------------------------------------------------------
-      - name: Build backend image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./backend
-          file: ./backend/Dockerfile
-          push: false
-          tags: hirelens-backend:${{ github.sha }}
-          cache-from: type=gha,scope=backend
-          cache-to: type=gha,mode=max,scope=backend
-
-      - name: Build frontend image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./frontend
-          file: ./frontend/Dockerfile
-          push: false
-          tags: hirelens-frontend:${{ github.sha }}
-          build-args: |
-            NEXT_PUBLIC_API_URL=${{ vars.PRODUCTION_API_URL }}
-          cache-from: type=gha,scope=frontend
-          cache-to: type=gha,mode=max,scope=frontend
-
-      # ---------------------------------------------------------------------
-      # PLACEHOLDER deploy steps — replace with real platform commands.
-      # Expected secrets (create them in the `production` environment):
-      #   DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY   (VM deploys), or
-      #   RENDER_API_KEY / FLY_API_TOKEN / RAILWAY_TOKEN (PaaS deploys), and
-      #   VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID (frontend on Vercel)
-      # Runtime secrets (DJANGO_SECRET_KEY, DATABASE_URL, REDIS_URL,
-      # GROQ_API_KEY, INBOUND_EMAIL_SECRET, storage keys) belong in the
-      # hosting platform's secret store, not in this workflow.
-      # ---------------------------------------------------------------------
-      - name: Deploy backend + worker (placeholder)
-        env:
-          # Referenced so the expected secret names are documented in one
-          # place; values are never printed.
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      - name: Validate deployment config files
         run: |
-          echo "TODO: replace this placeholder with the real backend/worker deploy."
-          echo "Expected order: push image -> run migrations as a release step"
-          echo "  (python manage.py migrate --noinput) -> roll out backend"
-          echo "  (gunicorn) and worker (celery) -> then the health check below."
-          if [ -z "$DEPLOY_HOST" ]; then
-            echo "DEPLOY_HOST secret is not set; nothing was deployed."
-          fi
+          python3 -m json.tool vercel.json > /dev/null
+          python3 -c "import yaml,sys; yaml.safe_load(open('render.yaml'))" \
+            2>/dev/null || pip install --quiet pyyaml && \
+            python3 -c "import yaml; yaml.safe_load(open('render.yaml'))"
+          echo "vercel.json and render.yaml parse cleanly."
 
-      - name: Deploy frontend (placeholder)
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: |
-          echo "TODO: replace this placeholder with the real frontend deploy"
-          echo "(e.g. Vercel: vercel pull --environment=production &&"
-          echo " vercel build --prod && vercel deploy --prebuilt --prod),"
-          echo "with NEXT_PUBLIC_API_URL set to the production API URL."
-          if [ -z "$VERCEL_TOKEN" ]; then
-            echo "VERCEL_TOKEN secret is not set; nothing was deployed."
-          fi
-
-      # ---------------------------------------------------------------------
-      # Post-deploy health check (real). Fails the workflow if the API does
-      # not answer healthy, so a broken deploy is loud instead of silent.
-      # Requires the backend to expose GET /api/health/ returning HTTP 200.
-      # ---------------------------------------------------------------------
+      # Vercel Git integration deploys asynchronously after the push, so
+      # retry for a few minutes before declaring production unhealthy.
       - name: Health check (API)
         env:
+          PRODUCTION_WEB_URL: ${{ vars.PRODUCTION_WEB_URL }}
           PRODUCTION_API_URL: ${{ vars.PRODUCTION_API_URL }}
         run: |
-          if [ -z "$PRODUCTION_API_URL" ]; then
-            echo "::error::vars.PRODUCTION_API_URL is not set; cannot health-check the deployment."
+          API_URL="${PRODUCTION_API_URL:-$PRODUCTION_WEB_URL}"
+          if [ -z "$API_URL" ]; then
+            echo "::error::vars.PRODUCTION_WEB_URL is not set; cannot health-check production."
             exit 1
           fi
-          echo "Checking ${PRODUCTION_API_URL}/api/health/ ..."
-          for attempt in 1 2 3 4 5 6; do
+          echo "Checking ${API_URL}/api/health/ ..."
+          for attempt in $(seq 1 18); do
             if curl --fail --silent --show-error --max-time 10 \
-                 "${PRODUCTION_API_URL}/api/health/"; then
+                 "${API_URL}/api/health/"; then
               echo
               echo "Health check passed on attempt ${attempt}."
               exit 0
             fi
-            echo "Attempt ${attempt} failed; retrying in 10s..."
-            sleep 10
+            echo "Attempt ${attempt} failed; retrying in 20s (deploy may still be rolling out)..."
+            sleep 20
           done
-          echo "::error::Health check failed after 6 attempts."
+          echo "::error::Health check failed after 18 attempts."
           exit 1
+
+      - name: Health check (frontend)
+        env:
+          PRODUCTION_WEB_URL: ${{ vars.PRODUCTION_WEB_URL }}
+        run: |
+          if [ -z "$PRODUCTION_WEB_URL" ]; then
+            echo "::error::vars.PRODUCTION_WEB_URL is not set."
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 15 \
+            --output /dev/null "${PRODUCTION_WEB_URL}/"
+          echo "Frontend responded OK."

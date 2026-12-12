@@ -1,0 +1,121 @@
+# HireLens AI — Render Blueprint (alternative backend deployment)
+#
+# Primary production target is Vercel Services (see vercel.json + README).
+# This blueprint is the alternative when a real Celery worker is wanted:
+# Render runs the API and the worker as separate Docker services with a
+# managed Redis (Key Value) broker, while Postgres stays on Neon and resume
+# files stay in a private R2/S3 bucket.
+#
+# Usage: Render Dashboard -> New -> Blueprint -> select this repo.
+# Every secret below is `sync: false`: Render prompts for the value at
+# blueprint creation and never reads it from git. No secrets live here.
+#
+# Frontend on Render is intentionally not included: deploy the Next.js
+# frontend on Vercel and set NEXT_PUBLIC_API_URL to this API's URL there,
+# or use the full Vercel Services setup instead.
+
+services:
+  - type: web
+    name: hirelens-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: starter
+    healthCheckPath: /api/health/
+    autoDeploy: true
+    envVars:
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: DJANGO_DEBUG
+        value: "false"
+      # Django subdomain wildcard; replace/add your custom domain here.
+      - key: DJANGO_ALLOWED_HOSTS
+        value: ".onrender.com"
+      - key: CSRF_TRUSTED_ORIGINS
+        sync: false # e.g. https://your-frontend.vercel.app
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false # frontend origin only; empty if same-origin
+      # Neon pooled connection string (include ?sslmode=require).
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: hirelens-redis
+          property: connectionString
+      # First deploy only: creates tables. Set back to "false" afterwards
+      # and run migrations as an explicit release step for schema changes.
+      - key: RUN_MIGRATIONS
+        value: "true"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: INBOUND_EMAIL_SECRET
+        sync: false
+      - key: INBOUND_EMAIL_DOMAIN
+        sync: false
+      # Private resume storage (R2/S3). All four required for durable files;
+      # without them resumes land on ephemeral container disk and are lost.
+      - key: AWS_STORAGE_BUCKET_NAME
+        sync: false
+      - key: AWS_S3_ENDPOINT_URL
+        sync: false # https://<account-id>.r2.cloudflarestorage.com for R2
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_S3_REGION_NAME
+        value: auto
+      - key: WEB_CONCURRENCY
+        value: "2"
+      - key: WEB_THREADS
+        value: "2"
+
+  - type: worker
+    name: hirelens-worker
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: starter
+    autoDeploy: true
+    # Entrypoint execs this command instead of serving gunicorn.
+    dockerCommand: celery -A config worker --loglevel=info --concurrency=2
+    envVars:
+      - key: DJANGO_SECRET_KEY
+        sync: false # must match the web service value
+      - key: DJANGO_DEBUG
+        value: "false"
+      - key: DJANGO_ALLOWED_HOSTS
+        value: ".onrender.com"
+      - key: DATABASE_URL
+        sync: false # same Neon URL as the web service
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: hirelens-redis
+          property: connectionString
+      - key: RUN_MIGRATIONS
+        value: "false"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: INBOUND_EMAIL_SECRET
+        sync: false
+      - key: AWS_STORAGE_BUCKET_NAME
+        sync: false
+      - key: AWS_S3_ENDPOINT_URL
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_S3_REGION_NAME
+        value: auto
+
+  - type: keyvalue
+    name: hirelens-redis
+    plan: free
+    maxmemoryPolicy: noeviction
+    ipAllowList: [] # internal only; reachable from the services above

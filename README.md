@@ -88,7 +88,7 @@ flowchart LR
 | LLM | Groq API | Resume extraction and qualitative evaluation |
 | Storage | Local volume (dev) / private R2 or S3 bucket (prod) | Original resume files |
 | Packaging | Docker, Docker Compose | Local stack and deployable images |
-| Automation | GitHub Actions | CI on every push/PR; gated CD placeholder |
+| Automation | GitHub Actions + Vercel Git integration | CI on every push/PR; Vercel deploys services; gated CD health verification |
 
 Repository layout:
 
@@ -96,11 +96,13 @@ Repository layout:
 hirelens-ai/
 ├── frontend/               Next.js dashboard (Dockerfile inside)
 ├── backend/                Django API + Celery worker (Dockerfile inside)
+├── vercel.json             Vercel Services: frontend + backend container, /api rewrites
+├── render.yaml             Alternative Render blueprint: API + worker + Redis
 ├── docker-compose.yml      Full local stack: db, redis, backend, worker, frontend
 ├── .env.example            Every environment variable, no real secrets
 ├── .github/workflows/
 │   ├── ci.yml              Lint/typecheck/build, backend tests, image builds
-│   └── cd.yml              Gated production deploy placeholder + health check
+│   └── cd.yml              Gated production health verification (Vercel deploys)
 └── README.md
 ```
 
@@ -127,8 +129,9 @@ Then open:
 | API | http://localhost:8000 |
 | API health | http://localhost:8000/api/health/ |
 
-The backend container runs database migrations on start (convenient locally;
-production runs them as a separate release step). Data survives restarts in
+The backend entrypoint runs migrations only when `RUN_MIGRATIONS=true`
+(compose defaults it to true locally; production defaults to false and
+migrations are an explicit release step). Data survives restarts in
 the `postgres_data`, `redis_data`, and `media_data` volumes. Stop with
 `docker compose down`, or `docker compose down -v` to also delete the volumes
 and start completely fresh.
@@ -223,12 +226,14 @@ hosting platform's secret manager instead of a file. Never commit a real
 | `GROQ_API_KEY` | For live evaluation | Server-side Groq key. Never expose it to the browser. Empty means no live LLM evaluation. |
 | `GROQ_MODEL` | No | Groq model name used for evaluation. |
 | `INBOUND_EMAIL_SECRET` | Yes for email intake | Shared secret expected in the `X-HireLens-Secret` webhook header. |
-| `NEXT_PUBLIC_API_URL` | Yes | Browser-visible API base URL. Baked into the frontend at **build** time; rebuild after changing it. |
+| `NEXT_PUBLIC_API_URL` | Local / separate API host | Browser-visible API base URL, baked in at **build** time. Leave empty/unset in production on Vercel Services for same-origin `/api/*`. |
 | `CORS_ALLOWED_ORIGINS` | Yes | Comma-separated browser origins allowed to call the API. |
 | `CSRF_TRUSTED_ORIGINS` | Yes | Comma-separated origins trusted for CSRF, scheme included. |
 | `FRONTEND_PORT` / `BACKEND_PORT` / `REDIS_PORT` | No | Host ports for the compose services. |
 | `WEB_CONCURRENCY` / `WEB_THREADS` / `GUNICORN_TIMEOUT` | No | Gunicorn workers, threads, and request timeout. |
-| `AWS_STORAGE_BUCKET_NAME` | Production storage | Private bucket for resumes. Empty means local disk storage. |
+| `AWS_STORAGE_BUCKET_NAME` | Production storage | Private bucket for resumes. Bucket plus both credentials activate S3/R2 storage; otherwise local disk. |
+| `RUN_MIGRATIONS` | No | Container start migrates only when `true`. First deploy / release step only. |
+| `PORT` | No | Backend container listen port (default `8000`; Vercel/Render may inject it). |
 | `AWS_S3_ENDPOINT_URL` | R2 / S3-compatible | Storage endpoint, for example the Cloudflare R2 endpoint. |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Production storage | Storage credentials, scoped to the one bucket. |
 | `AWS_S3_REGION_NAME` | No | Storage region (`auto` for R2). |
@@ -319,37 +324,60 @@ OAuth consent screen, the minimum Gmail read scope, encrypted refresh-token
 storage, and a clear disconnect/delete path for the connected mailbox. The
 placeholder variables in `.env.example` mark where those credentials will go.
 
-## Production deployment plan
+## Production deployment
 
-This is the intended production topology. It is a plan, not a claim that a
-public production instance is already running.
+Primary target: **Vercel Services + Neon**. This is prepared configuration,
+not a claim that a public production instance is already running.
+
+`vercel.json` declares two services in one Vercel project. The Next.js
+frontend (`frontend/`, framework `nextjs`) and the Django backend
+(`backend/`, `runtime: container`, entrypoint `Dockerfile`) deploy together
+from git. Top-level rewrites send `/api/*`, `/admin/*`, and `/static/*` to
+the backend service and everything else to the frontend, so the browser
+only ever talks to one origin. With `NEXT_PUBLIC_API_URL` unset, the
+frontend calls same-origin `/api/*` and no CORS configuration is needed.
 
 | Piece | Target | Notes |
 | --- | --- | --- |
-| Frontend | Vercel | Deploy `frontend/`; set `NEXT_PUBLIC_API_URL` to the production API URL before building. |
-| Backend API | Container host (Render, Fly.io, Railway, ECS, or a VM) | Run `backend/Dockerfile` with gunicorn; scale workers via `WEB_CONCURRENCY`. |
-| Celery worker | Same container host, separate service | Same image, command `celery -A config worker`. Scale independently from the API. |
-| Database | Neon PostgreSQL | Use the pooled connection string as `DATABASE_URL`; enable automated backups / point-in-time recovery. |
-| Redis | Managed Redis (for example Upstash) | Broker and result backend; keep it private, TLS where supported. |
-| Resume storage | Cloudflare R2 (S3-compatible) | **Private** bucket via django-storages; serve files only through short-lived signed URLs. Local disk is not durable on most container hosts, so do not rely on the media volume in production. |
-| Email intake | Forwarding provider webhook | Point it at the production API URL with the production `INBOUND_EMAIL_SECRET`. |
+| Frontend + API | Vercel Services (Git import of this repo) | Atomic deploys from `main`; backend container serves gunicorn on `$PORT` (set `PORT=8000` in project env if Vercel does not inject it). |
+| Database | Neon PostgreSQL | Pooled connection string as `DATABASE_URL`, including `?sslmode=require`. |
+| Resume storage | Cloudflare R2 (S3-compatible) | **Private** bucket via django-storages/boto3, activated when bucket plus both credentials are set. Downloads stream through the authenticated endpoint; no public file URLs. Container disk is ephemeral, so local storage must not be used in production. |
+| Static files | WhiteNoise | `collectstatic` runs in the backend image build by default. |
+| Email intake | Forwarding provider webhook | POST to `https://<your-domain>/api/inbound/email/` with the `X-HireLens-Secret` header. |
+| Background worker | Separate host + Redis (see below) | Vercel's HTTP container service does **not** run a Celery worker. |
 
-Deployment checklist:
+### Worker and Redis honesty note
 
-1. Set every production environment variable in the platform secret store.
-   `DJANGO_DEBUG=false`, a fresh `DJANGO_SECRET_KEY`, real
-   `DJANGO_ALLOWED_HOSTS`, and `CORS_ALLOWED_ORIGINS` /
-   `CSRF_TRUSTED_ORIGINS` limited to the real frontend origin.
-2. Build and push the backend image; deploy the frontend with the production
-   `NEXT_PUBLIC_API_URL` baked in.
-3. Run migrations as an explicit release step
-   (`python manage.py migrate --noinput`) before rolling out new code, rather
-   than from every container on boot.
-4. Start or roll out the API and worker services.
-5. Verify `GET /api/health/` returns `200`, log in to the dashboard, upload a
-   sample resume, and send a test email through the intake address.
-6. Confirm backups (Neon), log retention, and error alerting are on before
-   accepting real candidate data.
+Without `REDIS_URL`, Celery tasks run eagerly in the API process. That keeps
+a single Vercel deployment functional (uploads and webhook intake still
+evaluate), but it is not queued background processing and long evaluations
+occupy request workers. For true background processing, run the worker on a
+separate host with managed Redis. The included `render.yaml` blueprint does
+exactly that (API web service + Celery worker + Key Value Redis, Neon and R2
+shared), and can also serve as the whole backend deployment with the
+frontend on Vercel pointing `NEXT_PUBLIC_API_URL` at the Render API.
+
+### Vercel import checklist
+
+1. Import this GitHub repo as a Vercel project with the repository root as
+   the project root, so `vercel.json` services are detected. Vercel
+   Services/container support must be enabled for the team; if the import
+   UI does not offer it, that is an account-side blocker, not a repo issue.
+2. Set production env vars in the Vercel project: `DJANGO_SECRET_KEY`,
+   `DJANGO_DEBUG=false`, `DJANGO_ALLOWED_HOSTS=.vercel.app` (plus custom
+   domain), `DATABASE_URL` (Neon pooled, `sslmode=require`),
+   `INBOUND_EMAIL_SECRET`, `INBOUND_EMAIL_DOMAIN`, `GROQ_API_KEY`, and the
+   four `AWS_*` storage values. Leave `NEXT_PUBLIC_API_URL` unset.
+   `VERCEL_URL` and `VERCEL_PROJECT_PRODUCTION_URL` hostnames are trusted
+   automatically for allowed hosts and CSRF.
+3. First deploy only: set `RUN_MIGRATIONS=true` so tables are created on
+   container start, verify the app, then set it back to `false`. Schema
+   changes after that are explicit release steps, never every replica.
+4. Verify `GET /api/health/` returns `200`, register an HR account, upload
+   a sample resume, download it back, and send a test email through the
+   intake provider.
+5. Confirm Neon backups, log retention, and error alerting before accepting
+   real candidate data.
 
 ## CI/CD
 
@@ -368,24 +396,56 @@ Runs on pushes to `main` and on pull requests, with three jobs:
 
 ### CD: `.github/workflows/cd.yml`
 
-CD is **disabled by default** and deploys nothing until a repository admin
-turns it on:
+Deployment itself is Vercel Git integration (push to `main` deploys the
+frontend and backend services together), or Render blueprint auto-deploy
+for the alternative topology. The CD workflow is a gated **verification**
+job, disabled by default. When a repository admin sets `ENABLE_CD=true`,
+`PRODUCTION_WEB_URL`, and optionally `PRODUCTION_API_URL` (defaults to the
+web URL, correct for same-origin Vercel Services), plus a GitHub
+`production` environment, the workflow validates `vercel.json`/`render.yaml`
+and health-checks `${PRODUCTION_API_URL}/api/health/` and the frontend with
+retries while the deploy rolls out. Runtime secrets belong in the
+Vercel/Render env settings, not in workflow files.
 
-1. Add repository variables `ENABLE_CD=true`, `PRODUCTION_API_URL`, and
-   `PRODUCTION_WEB_URL`.
-2. Create a GitHub `production` environment (add required reviewers there for
-   a manual approval gate). The job runs in that environment, so environment
-   secrets and protection rules apply.
-3. Replace the documented placeholder deploy steps with the real platform
-   commands (image push, migration release step, backend/worker rollout,
-   frontend deploy), using the secret names listed in the workflow comments.
+## Hallucination and API cost controls
 
-The job is hard-gated on `vars.ENABLE_CD == 'true'`, runs one production
-deploy at a time without cancelling mid-flight, builds both images, and ends
-with a real health check against `${PRODUCTION_API_URL}/api/health/` that
-fails the workflow if the API does not answer healthy. Runtime secrets
-(database, Groq, webhook secret, storage keys) belong in the hosting
-platform's secret store, not in workflow files.
+Implemented in the evaluation pipeline:
+
+- **Evidence verification.** Every Groq key quality must cite resume
+  evidence. Code checks that evidence against the resume text: verified
+  claims are kept, partially supported claims are downgraded to low
+  confidence, and unsupported claims are dropped and counted in
+  `evidence_verification` instead of being shown as fact.
+- **Deterministic score.** The job match percentage is always computed in
+  code from structured criteria. The LLM never sets the score.
+- **Strict output shape and caps.** Groq JSON is validated field by field,
+  list sizes and string lengths are capped, temperature is low, and
+  `max_tokens` is bounded by `GROQ_MAX_OUTPUT_TOKENS`.
+- **Input budget.** Resume text sent to Groq is truncated to
+  `GROQ_RESUME_CHAR_BUDGET` characters, with truncation flagged in risks.
+- **Prompt-injection stripping.** Instruction-like lines inside resumes are
+  removed before prompting and counted as a risk signal.
+- **Evaluation cache.** Keyed by resume SHA-256 + model + prompt version
+  per workspace. Re-evaluating the same resume reuses the prior Groq result
+  at zero API cost (`usage.cached = true`).
+- **Usage and cost logging.** Groq `usage` tokens are stored on each
+  evaluation and in the audit event, with an estimated USD cost from the
+  configured per-1M-token rates.
+- **Daily workspace budgets.** `WORKSPACE_DAILY_EVAL_LIMIT`,
+  `WORKSPACE_DAILY_TOKEN_LIMIT`, and `WORKSPACE_DAILY_COST_LIMIT_USD` cap
+  Groq use per workspace per day. Exhaustion switches to the deterministic
+  local fallback with the reason recorded, never a silent failure.
+- **Single transient retry.** Timeout/connect/429/5xx failures retry
+  exactly once in the service layer; other errors fall back immediately.
+  Celery task retries are likewise capped at one.
+
+Not yet implemented (future hardening): a second-model or human-labelled
+evaluation quality benchmark, semantic (embedding) evidence matching beyond
+word overlap, per-user rate limiting, provider-side spend alerts, and
+automatic prompt-version A/B comparison. Evidence verification is word
+overlap based, so a well-paraphrased true claim can be downgraded and a
+claim reusing resume words can still pass; the human recruiter remains the
+final check.
 
 ## Security, privacy, and bias guardrails
 
@@ -414,7 +474,7 @@ risk. These guardrails are part of the product design, not afterthoughts:
   correction, or deletion, in line with the privacy law that applies to you
   (for example GDPR or local equivalents). Get consent where required.
 - **Data minimisation and retention.** Store only what the hiring process
-  needs, keep original files in private storage behind signed URLs, set a
+  needs, keep original files in private storage behind authenticated downloads, set a
   retention period for unsuccessful candidates, and delete on request or
   expiry. Never commit resumes or candidate data to git (the `.gitignore`
   excludes media directories for this reason).
@@ -455,16 +515,19 @@ risk. These guardrails are part of the product design, not afterthoughts:
   malware scanning of attachments is a production hardening step still to add.
 - **Demo data is synthetic.** Seeded candidates and jobs are sample data for
   review only, clearly labelled, and say nothing about real-world accuracy.
-- **CD is a gated placeholder.** CI is real; production deployment steps must
-  be wired to a chosen platform and explicitly enabled (see
-  [CI/CD](#cicd)) before anything deploys.
+- **Production is prepared, not yet deployed.** Vercel Services, Neon, R2,
+  and the Render alternative are configured in-repo, but the actual Vercel
+  project import, env vars, first migration run, and email provider setup
+  still have to happen in the respective accounts. On Vercel alone there is
+  no Celery worker; without Redis, evaluation runs eagerly in-process.
 
 ## Development notes
 
 - Backend and worker share one image (`backend/Dockerfile`); only the command
   differs. The frontend image is a multi-stage `node:24-alpine` build running
   `next start`.
-- `NEXT_PUBLIC_API_URL` is a build-time value. Changing the API URL means
+- `NEXT_PUBLIC_API_URL` is a build-time value. Unset in production means
+  same-origin `/api/*` (Vercel Services). Changing it means
   rebuilding/redeploying the frontend, not just restarting it.
 - Keep tests offline: mock Groq and the email provider. CI deliberately runs
   with an empty `GROQ_API_KEY`.

@@ -17,9 +17,9 @@
 #   URLs point at localhost.
 # - NEXT_PUBLIC_API_URL is baked into the frontend at BUILD time (Next.js
 #   public env vars). Changing it requires `docker compose build frontend`.
-# - The backend container runs migrations on start. That is convenient for
-#   local/demo use; in production run migrations as a separate release step
-#   (see README "Production deployment plan").
+# - The backend entrypoint runs migrations only when RUN_MIGRATIONS=true.
+#   Compose defaults it to true for local convenience; production defaults
+#   to false and migrations are an explicit release step (see README).
 
 name: hirelens-ai
 
@@ -44,6 +44,7 @@ x-backend-env: &backend-env
   AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
   AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
   AWS_S3_REGION_NAME: ${AWS_S3_REGION_NAME:-auto}
+  RUN_MIGRATIONS: ${RUN_MIGRATIONS:-false}
 
 services:
   db:
@@ -86,18 +87,11 @@ services:
       dockerfile: Dockerfile
     image: hirelens-backend:local
     restart: unless-stopped
-    # Migrate, then serve. Gunicorn tuning via WEB_CONCURRENCY / WEB_THREADS.
-    command: >
-      sh -c "python manage.py migrate --noinput &&
-             exec gunicorn $${DJANGO_WSGI_MODULE:-config.wsgi}:application
-             --bind 0.0.0.0:$${PORT:-8000}
-             --workers $${WEB_CONCURRENCY:-3}
-             --threads $${WEB_THREADS:-2}
-             --timeout $${GUNICORN_TIMEOUT:-120}
-             --graceful-timeout 30
-             --access-logfile - --error-logfile -"
+    # No command: image entrypoint serves gunicorn and migrates first when
+    # RUN_MIGRATIONS=true (local default below).
     environment:
       <<: *backend-env
+      RUN_MIGRATIONS: ${RUN_MIGRATIONS:-true}
       PORT: "8000"
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
       WEB_THREADS: ${WEB_THREADS:-2}
@@ -141,6 +135,7 @@ services:
       <<: *backend-env
       CELERY_LOG_LEVEL: ${CELERY_LOG_LEVEL:-info}
       CELERY_CONCURRENCY: ${CELERY_CONCURRENCY:-2}
+      RUN_MIGRATIONS: "false"
     volumes:
       - media_data:/app/media
     depends_on:

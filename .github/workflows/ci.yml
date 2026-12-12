@@ -50,11 +50,12 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Test
+        run: npm test
+
       - name: Build
-        env:
-          # Build-time placeholder only; the real API URL is set per
-          # deployment environment (see CD / README).
-          NEXT_PUBLIC_API_URL: http://localhost:8000
+        # No NEXT_PUBLIC_API_URL: production build must default to
+        # same-origin /api/* for Vercel Services rewrites.
         run: npm run build
 
   backend:
@@ -90,6 +91,8 @@ jobs:
       # CI-only throwaway values — never reuse these anywhere real.
       DJANGO_SECRET_KEY: ci-only-not-a-real-secret
       DJANGO_DEBUG: "false"
+      # Django test client speaks plain HTTP; production keeps redirect on.
+      DJANGO_SECURE_SSL_REDIRECT: "false"
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
       DATABASE_URL: postgres://hirelens:hirelens_ci_only@localhost:5432/hirelens_test
       REDIS_URL: redis://localhost:6379/0
@@ -153,7 +156,6 @@ jobs:
           file: ./frontend/Dockerfile
           push: false
           tags: hirelens-frontend:ci
-          build-args: |
-            NEXT_PUBLIC_API_URL=http://localhost:8000
+          # Same-origin API default; no NEXT_PUBLIC_API_URL build arg.
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend

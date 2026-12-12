@@ -1,6 +1,26 @@
 import type { AuthResponse, Candidate, DashboardStats, Evaluation, Job, Match, Settings } from "./types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+/**
+ * Resolve the API base URL.
+ * - Explicit NEXT_PUBLIC_API_URL always wins (separate API host, Render, etc).
+ * - Production with it unset/empty: same origin ("") so Vercel Services
+ *   rewrites /api/* to the backend service. No CORS needed.
+ * - Local development default: Django on localhost:8000.
+ */
+export function resolveApiUrl(
+  configured: string | undefined,
+  nodeEnv: string | undefined,
+): string {
+  const explicit = (configured || "").trim().replace(/\/$/, "");
+  if (explicit) return explicit;
+  if (nodeEnv === "production") return "";
+  return "http://localhost:8000";
+}
+
+export const API_URL = resolveApiUrl(
+  process.env.NEXT_PUBLIC_API_URL,
+  process.env.NODE_ENV,
+);
 const TOKEN_KEY = "hirelens_token";
 
 export function getToken(): string | null {

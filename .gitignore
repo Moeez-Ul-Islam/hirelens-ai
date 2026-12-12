@@ -23,6 +23,7 @@ build/
 # Local uploads and collected static files (candidate resumes must never be
 # committed to git)
 backend/media/
+backend/private_media/
 backend/staticfiles/
 media/
 staticfiles/

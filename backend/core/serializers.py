@@ -33,7 +33,9 @@ class EvaluationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Evaluation
         fields = ["id", "profile", "key_qualities", "strengths", "gaps", "risks",
-                  "interview_questions", "method", "model_name", "error", "created_at"]
+                  "interview_questions", "method", "model_name", "prompt_version",
+                  "usage", "estimated_cost_usd", "evidence_verification",
+                  "error", "created_at"]
 
 
 class CandidateSerializer(serializers.ModelSerializer):
