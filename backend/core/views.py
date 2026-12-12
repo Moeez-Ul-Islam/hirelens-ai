@@ -409,7 +409,7 @@ class CandidateViewSet(viewsets.ModelViewSet):
         object_key = (request.data.get("object_key") or "").strip()
         with transaction.atomic():
             intent = (
-                DirectUploadIntent.objects.select_for_update()
+                DirectUploadIntent.objects.select_for_update(of=("self",))
                 .filter(pk=upload_id, workspace=workspace, user=request.user)
                 .first()
             )

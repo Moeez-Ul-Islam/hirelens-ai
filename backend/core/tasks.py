@@ -156,7 +156,7 @@ def process_evaluation_request(request_id):
     )
     with transaction.atomic():
         req = (
-            EvaluationRequest.objects.select_for_update()
+            EvaluationRequest.objects.select_for_update(of=("self",))
             .select_related("candidate", "workspace", "evaluation")
             .get(pk=request_id)
         )
