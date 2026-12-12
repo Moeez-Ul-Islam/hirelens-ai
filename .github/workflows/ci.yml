@@ -98,6 +98,9 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       CELERY_BROKER_URL: redis://localhost:6379/0
       CELERY_RESULT_BACKEND: redis://localhost:6379/1
+      # No worker runs in CI, so execute tasks eagerly while still using
+      # the real Redis broker configuration for compatibility checks.
+      CELERY_TASK_ALWAYS_EAGER: "true"
       # Empty on purpose: tests must not call the live Groq API.
       GROQ_API_KEY: ""
       INBOUND_EMAIL_SECRET: ci-only-webhook-secret
