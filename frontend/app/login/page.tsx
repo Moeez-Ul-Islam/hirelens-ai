@@ -7,6 +7,13 @@ import { btnPrimary, inputCls, labelCls, SampleBadge } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
+// Demo credentials come from local env only, so they never ship in a
+// production bundle. The box renders only in explicit demo mode.
+const demoEmail = process.env.NEXT_PUBLIC_DEMO_EMAIL ?? "";
+const demoPassword = process.env.NEXT_PUBLIC_DEMO_PASSWORD ?? "";
+const showDemoAccount =
+  process.env.NEXT_PUBLIC_DEMO_MODE === "true" && demoEmail !== "" && demoPassword !== "";
+
 export default function LoginPage() {
   const router = useRouter();
   const { user, loading, signIn } = useAuth();
@@ -44,19 +51,21 @@ export default function LoginPage() {
         <button type="submit" disabled={busy} className={`${btnPrimary} w-full py-3`}>{busy ? "Signing in…" : "Sign in"}</button>
       </form>
 
+      {showDemoAccount && (
       <div className="mt-6 rounded-xl border border-dashed border-line bg-mist px-4 py-3.5 dark:border-white/15 dark:bg-white/[0.03]">
         <div className="flex items-center gap-2">
           <p className="text-[13px] font-semibold text-ink dark:text-white">Demo account</p>
           <SampleBadge />
         </div>
         <p className="mt-1.5 text-[13px] leading-relaxed text-muted dark:text-white/60">
-          Explore with sample data using <span className="font-medium text-ink dark:text-white">demo@hirelens.local</span> and password <span className="font-medium text-ink dark:text-white">DemoPass123!</span>
+          Explore with sample data using <span className="font-medium text-ink dark:text-white">{demoEmail}</span> and password <span className="font-medium text-ink dark:text-white">{demoPassword}</span>
         </p>
-        <button type="button" onClick={() => { setEmail("demo@hirelens.local"); setPassword("DemoPass123!"); }}
+        <button type="button" onClick={() => { setEmail(demoEmail); setPassword(demoPassword); }}
           className="mt-2.5 text-[13px] font-medium text-accent hover:underline">
           Fill demo credentials
         </button>
       </div>
+      )}
 
       <p className="mt-6 text-center text-sm text-muted dark:text-white/60">
         New to HireLens?{" "}

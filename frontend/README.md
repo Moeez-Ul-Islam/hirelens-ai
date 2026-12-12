@@ -24,7 +24,11 @@ Auth token is stored in `localStorage` and sent as `Authorization: Token <token>
 - `GET/POST /api/jobs/`, job detail, `POST /api/jobs/{id}/match/{candidate_id}/`
 - `GET /api/settings/`
 
-Demo login (sample data): `demo@hirelens.local` / `DemoPass123!` — also shown on the login page.
+Demo login (sample data): `demo@hirelens.local` / `DemoPass123!`, available only
+after seeding the demo user locally. The login page shows the demo account box
+only when `NEXT_PUBLIC_DEMO_MODE=true` and `NEXT_PUBLIC_DEMO_EMAIL` /
+`NEXT_PUBLIC_DEMO_PASSWORD` are set locally; leave all three unset in
+production so no demo credentials ship in the bundle.
 
 ## Routes
 

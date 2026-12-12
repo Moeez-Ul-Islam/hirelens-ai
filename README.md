@@ -202,7 +202,10 @@ and invented resumes, created only so the dashboard, evaluation views, and
 match breakdowns can be reviewed end to end. Sample records must stay clearly
 labelled as demo/sample in the UI and must never be mixed into, or presented
 as, real hiring data. Do not run the seed against a production database that
-holds real candidates.
+holds real candidates. The login page shows the demo account box only when
+`NEXT_PUBLIC_DEMO_MODE=true` and the `NEXT_PUBLIC_DEMO_EMAIL` /
+`NEXT_PUBLIC_DEMO_PASSWORD` env vars are set (local demo only); leave all
+three unset in production, where the demo user is not seeded.
 
 ## Environment variables
 
@@ -227,6 +230,7 @@ hosting platform's secret manager instead of a file. Never commit a real
 | `GROQ_MODEL` | No | Groq model name used for evaluation. |
 | `INBOUND_EMAIL_SECRET` | Yes for email intake | Shared secret expected in the `X-HireLens-Secret` webhook header. |
 | `NEXT_PUBLIC_API_URL` | Local / separate API host | Browser-visible API base URL, baked in at **build** time. Leave empty/unset in production on Vercel Services for same-origin `/api/*`. |
+| `NEXT_PUBLIC_DEMO_MODE` | No | `true` shows the seeded demo account box on the login page (local demo only). Leave unset/false in production. |
 | `CORS_ALLOWED_ORIGINS` | Yes | Comma-separated browser origins allowed to call the API. |
 | `CSRF_TRUSTED_ORIGINS` | Yes | Comma-separated origins trusted for CSRF, scheme included. |
 | `FRONTEND_PORT` / `BACKEND_PORT` / `REDIS_PORT` | No | Host ports for the compose services. |
