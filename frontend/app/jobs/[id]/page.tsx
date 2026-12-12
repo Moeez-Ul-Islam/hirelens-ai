@@ -76,7 +76,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
           <Card className="px-6 py-6 sm:px-8">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="max-w-3xl">
-                <h1 className="text-2xl font-semibold tracking-tight">{job.title}</h1>
+                <h1 className="text-[28px] font-semibold tracking-tight">{job.title}</h1>
                 <p className="mt-1.5 text-[13px] text-muted dark:text-white/55">
                   Created {formatDate(job.created_at)}
                   {job.min_experience_years ? ` · Minimum ${job.min_experience_years} years experience` : ""}
@@ -147,7 +147,7 @@ export default function JobDetailPage({ params }: { params: Promise<{ id: string
                   const cand = matchCandidate(match);
                   const known = candidates.find((c) => String(c.id) === String(cand.id));
                   return (
-                    <div key={match.id ?? `${cand.id}-${i}`} className="rounded-xl border border-line px-5 py-5 dark:border-white/10">
+                    <div key={match.id ?? `${cand.id}-${i}`} className="rounded-2xl border border-line/90 bg-white/60 px-5 py-5 transition hover:border-accent/30 dark:border-white/10 dark:bg-white/[0.02]">
                       <div className="mb-4 flex flex-wrap items-center gap-3">
                         <span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-faint text-[13px] font-semibold text-accent dark:bg-accent/15" aria-label={`Rank ${i + 1}`}>{i + 1}</span>
                         <Avatar name={cand.name} size="sm" />

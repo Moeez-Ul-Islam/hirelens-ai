@@ -43,12 +43,13 @@ export default function CandidatesPage() {
   return (
     <Shell>
       <PageHeader
+        eyebrow="Pipeline"
         title="Candidates"
         subtitle="Search and filter everyone in your pipeline. Open a candidate to read the full evaluation report."
         action={<Link href="/upload" className={btnPrimary}>Upload resume</Link>}
       />
 
-      <Card className="mb-6 px-5 py-5">
+      <Card className="mb-6 px-5 py-5 sm:px-6">
         <div className="grid gap-3 md:grid-cols-[1fr_180px_180px_190px]">
           <div>
             <label htmlFor="search" className="sr-only">Search candidates</label>
@@ -96,23 +97,23 @@ export default function CandidatesPage() {
                 : <Link href="/upload" className={btnPrimary}>Upload a resume</Link>}
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-sm">
+            <div>
+              <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-line text-xs uppercase tracking-wider text-muted dark:border-white/10 dark:text-white/45">
-                    <th className="px-6 py-4 font-medium">Candidate</th>
-                    <th className="px-4 py-4 font-medium">Status</th>
-                    <th className="px-4 py-4 font-medium">Source</th>
+                    <th className="px-4 py-4 font-medium sm:px-6">Candidate</th>
+                    <th className="hidden px-4 py-4 font-medium sm:table-cell">Status</th>
+                    <th className="hidden px-4 py-4 font-medium md:table-cell">Source</th>
                     <th className="px-4 py-4 font-medium">Best match</th>
-                    <th className="px-6 py-4 text-right font-medium">Added</th>
+                    <th className="hidden px-6 py-4 text-right font-medium sm:table-cell">Added</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line dark:divide-white/10">
                   {candidates.map((c) => {
                     const best = c.matches?.length ? Math.max(...c.matches.map((m) => m.score)) : null;
                     return (
-                      <tr key={c.id} className="transition hover:bg-mist dark:hover:bg-white/[0.03]">
-                        <td className="px-6 py-4">
+                      <tr key={c.id} className="transition hover:bg-accent-faint/60 dark:hover:bg-white/[0.03]">
+                        <td className="px-4 py-4 sm:px-6">
                           <Link href={`/candidates/${c.id}`} className="flex items-center gap-3.5">
                             <Avatar name={c.name} />
                             <span className="min-w-0">
@@ -120,16 +121,16 @@ export default function CandidatesPage() {
                                 <span className="font-semibold">{c.name}</span>
                                 {c.is_sample && <SampleBadge />}
                               </span>
-                              <span className="mt-0.5 block max-w-[320px] truncate text-[13px] text-muted dark:text-white/55">
+                              <span className="mt-0.5 block max-w-[180px] truncate sm:max-w-[320px] text-[13px] text-muted dark:text-white/55">
                                 {c.headline || c.email || "No headline"}
                               </span>
                             </span>
                           </Link>
                         </td>
-                        <td className="px-4 py-4"><StatusPill status={c.status} /></td>
-                        <td className="px-4 py-4 text-muted dark:text-white/60">{c.source ? statusLabel(c.source) : "—"}</td>
+                        <td className="hidden px-4 py-4 sm:table-cell"><StatusPill status={c.status} /></td>
+                        <td className="hidden px-4 py-4 text-muted dark:text-white/60 md:table-cell">{c.source ? statusLabel(c.source) : "—"}</td>
                         <td className="px-4 py-4"><ScoreBadge score={best} /></td>
-                        <td className="px-6 py-4 text-right tabular-nums text-muted dark:text-white/60">{formatDate(c.created_at)}</td>
+                        <td className="hidden px-6 py-4 text-right tabular-nums text-muted dark:text-white/60 sm:table-cell">{formatDate(c.created_at)}</td>
                       </tr>
                     );
                   })}

@@ -20,11 +20,11 @@ function CopyField({ label, value, hint }: { label: string; value?: string | nul
     <div>
       <p className="mb-1.5 text-[13px] font-medium">{label}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <code className="min-w-0 flex-1 truncate rounded-lg border border-line bg-mist px-3.5 py-2.5 text-[13px] dark:border-white/10 dark:bg-white/[0.04]">
+        <code className="min-w-0 flex-1 truncate rounded-xl border border-line bg-mist px-3.5 py-2.5 text-[13px] dark:border-white/10 dark:bg-white/[0.04]">
           {value || "Not configured yet"}
         </code>
         <button onClick={() => void copy()} disabled={!value}
-          className="rounded-lg border border-line bg-white px-3.5 py-2.5 text-sm font-medium transition hover:border-accent/40 hover:text-accent disabled:opacity-50 dark:border-white/15 dark:bg-transparent">
+          className="min-h-11 rounded-full border border-line bg-white px-4 py-2.5 text-sm font-semibold transition hover:border-accent/40 hover:text-accent disabled:opacity-50 dark:border-white/15 dark:bg-white/[0.04]">
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
@@ -53,7 +53,7 @@ export default function SettingsPage() {
 
   return (
     <Shell>
-      <PageHeader title="Settings" subtitle="Your workspace details and the ways candidate resumes can reach HireLens." />
+      <PageHeader eyebrow="Workspace" title="Settings" subtitle="Your workspace details and the ways candidate resumes can reach HireLens." />
       {loading && <Spinner label="Loading settings" />}
       {!loading && error && <ErrorState message={error} onRetry={() => void load()} />}
       {!loading && !error && settings && (

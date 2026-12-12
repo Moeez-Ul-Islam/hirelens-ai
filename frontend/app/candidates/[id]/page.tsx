@@ -115,7 +115,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
                 <Avatar name={candidate.name} size="lg" />
                 <div>
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <h1 className="text-2xl font-semibold tracking-tight">{candidate.name}</h1>
+                    <h1 className="text-[28px] font-semibold tracking-tight">{candidate.name}</h1>
                     {candidate.is_sample && <SampleBadge />}
                     <StatusPill status={candidate.status} />
                   </div>
@@ -171,7 +171,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
                       <h3 className="text-sm font-semibold">Key qualities</h3>
                       <div className="mt-3 space-y-3">
                         {evaluation.key_qualities.map((q, i) => (
-                          <div key={i} className="rounded-xl bg-mist px-4 py-3.5 dark:bg-white/[0.04]">
+                          <div key={i} className="rounded-r-2xl border-l-[3px] border-accent bg-mist/80 px-5 py-4 dark:bg-white/[0.04]">
                             <p className="text-sm font-semibold">{q.quality}</p>
                             {q.evidence && <p className="mt-1 text-sm leading-relaxed text-muted dark:text-white/65">{q.evidence}</p>}
                           </div>
@@ -255,7 +255,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
                 {[...candidate.matches].sort((a, b) => b.score - a.score).map((match, i) => {
                   const jobId = matchJobId(match);
                   return (
-                    <div key={match.id ?? `${jobId}-${i}`} className="rounded-xl border border-line px-5 py-5 dark:border-white/10">
+                    <div key={match.id ?? `${jobId}-${i}`} className="rounded-2xl border border-line/90 bg-white/60 px-5 py-5 transition hover:border-accent/30 dark:border-white/10 dark:bg-white/[0.02]">
                       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                         {jobId ? (
                           <Link href={`/jobs/${jobId}`} className="text-sm font-semibold hover:text-accent">{matchJobTitle(match)}</Link>

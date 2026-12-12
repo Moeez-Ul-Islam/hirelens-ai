@@ -1,7 +1,9 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-
-html { scroll-behavior: smooth; }
-body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
-::selection { background: #99f6e4; color: #0f1f1d; }
+html{scroll-behavior:smooth}
+body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;background:radial-gradient(900px 480px at 85% -10%,rgba(11,114,99,.11),transparent 60%),radial-gradient(700px 420px at -10% 0%,rgba(11,114,99,.06),transparent 55%),#f5f8f7}
+.dark body{background:radial-gradient(900px 480px at 85% -10%,rgba(45,212,191,.10),transparent 60%),radial-gradient(700px 420px at -10% 0%,rgba(45,212,191,.05),transparent 55%),#081211}
+::selection{background:#99e5d3;color:#0c1a17}
+:focus-visible{outline:2px solid rgba(11,114,99,.65);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}

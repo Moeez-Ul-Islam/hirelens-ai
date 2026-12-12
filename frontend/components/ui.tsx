@@ -6,29 +6,30 @@ import { statusLabel } from "@/lib/types";
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <section className={`rounded-xl2 border border-line bg-white shadow-soft dark:border-white/10 dark:bg-white/[0.04] ${className}`}>
+    <section className={`rounded-xl2 border border-line/90 bg-white/90 shadow-soft backdrop-blur dark:border-white/10 dark:bg-white/[0.045] ${className}`}>
       {children}
     </section>
   );
 }
 
-export function PageHeader({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {
+export function PageHeader({ title, subtitle, action, eyebrow }: { title: string; subtitle?: string; action?: ReactNode; eyebrow?: string }) {
   return (
-    <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-      <div>
-        <h1 className="text-[28px] font-semibold tracking-tight text-ink dark:text-white">{title}</h1>
-        {subtitle && <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted dark:text-white/60">{subtitle}</p>}
+    <div className="mb-8 flex flex-wrap items-end justify-between gap-5">
+      <div className="min-w-0">
+        {eyebrow && <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-accent">{eyebrow}</p>}
+        <h1 className="text-[32px] font-semibold leading-[1.08] tracking-tight text-ink dark:text-white sm:text-[36px]">{title}</h1>
+        {subtitle && <p className="mt-2.5 max-w-2xl text-[15px] leading-relaxed text-muted dark:text-white/62">{subtitle}</p>}
       </div>
       {action}
     </div>
   );
 }
 
-const btnBase = "inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-55";
-export const btnPrimary = `${btnBase} bg-accent text-white hover:bg-accent-dark`;
-export const btnGhost = `${btnBase} border border-line bg-white text-ink hover:border-accent/40 hover:text-accent dark:border-white/15 dark:bg-transparent dark:text-white`;
-export const inputCls = "w-full rounded-lg border border-line bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 dark:border-white/15 dark:bg-white/[0.04] dark:text-white";
-export const labelCls = "mb-1.5 block text-[13px] font-medium text-ink dark:text-white/85";
+const btnBase = "inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-55";
+export const btnPrimary = `${btnBase} bg-accent text-white shadow-lift hover:-translate-y-px hover:bg-accent-dark active:translate-y-0`;
+export const btnGhost = `${btnBase} border border-line bg-white/80 text-ink hover:border-accent/40 hover:text-accent dark:border-white/15 dark:bg-white/[0.04] dark:text-white dark:hover:border-teal-300/40 dark:hover:text-teal-200`;
+export const inputCls = "min-h-11 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm text-ink shadow-[inset_0_1px_2px_rgba(12,26,23,.03)] transition placeholder:text-muted/65 hover:border-accent/30 focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent/15 dark:border-white/15 dark:bg-white/[0.04] dark:text-white dark:[color-scheme:dark]";
+export const labelCls = "mb-2 block text-[13px] font-semibold text-ink dark:text-white/88";
 
 export function Spinner({ label = "Loading" }: { label?: string }) {
   return (
@@ -51,8 +52,8 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
 
 export function EmptyState({ title, body, action }: { title: string; body: string; action?: ReactNode }) {
   return (
-    <div className="px-6 py-14 text-center">
-      <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-accent-faint text-accent dark:bg-accent/15">
+    <div className="px-6 py-14 text-center sm:py-16">
+      <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-accent-faint to-accent-soft/60 text-accent ring-1 ring-inset ring-accent/10 dark:from-accent/20 dark:to-accent/5 dark:ring-accent/20">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
       </div>
       <p className="text-base font-semibold text-ink dark:text-white">{title}</p>
@@ -92,7 +93,7 @@ export function StatusPill({ status }: { status?: string | null }) {
 export function Avatar({ name, size = "md" }: { name?: string | null; size?: "sm" | "md" | "lg" }) {
   const dims = size === "lg" ? "h-14 w-14 text-lg" : size === "sm" ? "h-8 w-8 text-xs" : "h-10 w-10 text-sm";
   return (
-    <span aria-hidden className={`inline-flex shrink-0 items-center justify-center rounded-full bg-accent-faint font-semibold text-accent ring-1 ring-inset ring-accent/15 dark:bg-accent/15 ${dims}`}>
+    <span aria-hidden className={`inline-flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-accent-soft to-accent-faint font-semibold text-accent-dark ring-1 ring-inset ring-accent/15 dark:from-accent/25 dark:to-accent/10 dark:text-teal-200 ${dims}`}>
       {initials(name)}
     </span>
   );
@@ -115,7 +116,7 @@ export function ScoreBadge({ score, showBar = false }: { score?: number | null; 
       </span>
       {showBar && n !== null && (
         <span className="hidden h-1.5 w-24 overflow-hidden rounded-full bg-line dark:bg-white/10 sm:block" aria-hidden>
-          <span className="block h-full rounded-full bg-accent" style={{ width: `${n}%` }} />
+          <span className="block h-full rounded-full bg-gradient-to-r from-accent to-teal-400 transition-[width] duration-700" style={{ width: `${n}%` }} />
         </span>
       )}
     </span>
@@ -134,7 +135,7 @@ export function Chip({ children, tone = "neutral" }: { children: ReactNode; tone
 
 export function BackLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <Link href={href} className="mb-5 inline-flex items-center gap-1.5 text-sm font-medium text-muted transition hover:text-accent dark:text-white/60">
+    <Link href={href} className="mb-6 inline-flex min-h-11 items-center gap-1.5 rounded-full text-sm font-semibold text-muted transition hover:text-accent dark:text-white/60 dark:hover:text-teal-300">
       <span aria-hidden>←</span> {children}
     </Link>
   );

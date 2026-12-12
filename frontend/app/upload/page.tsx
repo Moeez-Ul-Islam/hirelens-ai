@@ -68,6 +68,7 @@ export default function UploadPage() {
   return (
     <Shell>
       <PageHeader
+        eyebrow="New candidate"
         title="Upload a resume"
         subtitle="Drop a PDF or DOCX resume. HireLens extracts the profile, evaluates key qualities, and can score the candidate against a job right away."
       />
@@ -78,9 +79,9 @@ export default function UploadPage() {
               onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
               onDragLeave={() => setDragging(false)}
               onDrop={onDrop}
-              className={`rounded-xl2 border-2 border-dashed px-6 py-12 text-center transition ${dragging ? "border-accent bg-accent-faint dark:bg-accent/10" : "border-line bg-mist/60 dark:border-white/15 dark:bg-white/[0.02]"}`}
+              className={`rounded-[24px] border-2 border-dashed px-6 py-14 text-center transition duration-300 ${dragging ? "scale-[1.01] border-accent bg-accent-faint shadow-lift dark:bg-accent/10" : "border-line bg-gradient-to-b from-mist/80 to-white dark:border-white/15 dark:from-white/[0.04] dark:to-transparent"}`}
             >
-              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-white text-accent shadow-soft dark:bg-white/10" aria-hidden>
+              <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-[20px] bg-gradient-to-br from-accent to-[#0a4f43] text-white shadow-lift" aria-hidden>
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" /></svg>
               </div>
               {file ? (
@@ -119,7 +120,14 @@ export default function UploadPage() {
             <button type="submit" disabled={busy || !file} className={`${btnPrimary} w-full py-3 sm:w-auto sm:px-8`}>
               {busy ? "Uploading…" : "Upload and evaluate"}
             </button>
-            {busy && <p className="text-[13px] text-muted dark:text-white/55">Uploading securely. Evaluation may finish in the background on the free tier.</p>}
+            {busy && (
+              <div role="status">
+                <div className="h-1.5 overflow-hidden rounded-full bg-line dark:bg-white/10" aria-hidden>
+                  <div className="h-full w-1/3 animate-bar-slide rounded-full bg-gradient-to-r from-accent to-teal-400" />
+                </div>
+                <p className="mt-2.5 text-[13px] text-muted dark:text-white/55">Uploading securely to private storage. Evaluation may finish in the background.</p>
+              </div>
+            )}
           </form>
         </Card>
 

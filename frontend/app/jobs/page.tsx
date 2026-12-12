@@ -57,11 +57,12 @@ export default function JobsPage() {
   return (
     <Shell>
       <PageHeader
+        eyebrow="Roles"
         title="Jobs"
         subtitle="Define a role once with its must have and preferred skills. Then match any candidate to get a score with clear evidence."
       />
       <div className="grid items-start gap-6 lg:grid-cols-5">
-        <Card className="px-6 py-6 sm:px-8 lg:col-span-2">
+        <Card className="px-6 py-6 sm:px-8 lg:sticky lg:top-28 lg:col-span-2">
           <h2 className="text-base font-semibold">Create a job</h2>
           <form onSubmit={submit} className="mt-5 space-y-4">
             <div>
@@ -111,7 +112,7 @@ export default function JobsPage() {
               {jobs.map((job) => {
                 const best = job.matches?.length ? Math.max(...job.matches.map((m) => m.score)) : null;
                 return (
-                  <Card key={job.id} className="px-6 py-5 transition hover:border-accent/35">
+                  <Card key={job.id} className="px-6 py-5 transition duration-300 hover:-translate-y-0.5 hover:border-accent/35 hover:shadow-lift">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
                         <Link href={`/jobs/${job.id}`} className="text-base font-semibold hover:text-accent">{job.title}</Link>
