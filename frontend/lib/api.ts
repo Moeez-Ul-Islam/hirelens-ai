@@ -1,4 +1,4 @@
-import type { AuthResponse, Candidate, DashboardStats, Evaluation, Job, Match, Settings } from "./types";
+import type { AuthResponse, Candidate, DashboardStats, Evaluation, Job, Match, Settings, UploadResult } from "./types";
 
 /**
  * Resolve the API base URL.
@@ -108,12 +108,72 @@ export const api = {
     request<Candidate>(`/api/candidates/${id}/`, { method: "PATCH", body: JSON.stringify({ status }) }),
   evaluateCandidate: (id: string | number) =>
     request<Evaluation>(`/api/candidates/${id}/evaluate/`, { method: "POST", body: JSON.stringify({}) }),
-  uploadCandidate: (file: File, opts: { job_id?: string; name?: string } = {}) => {
+  uploadCandidate: async (file: File, opts: { job_id?: string; name?: string } = {}): Promise<UploadResult> => {
+    const contentType = file.name.toLowerCase().endsWith(".pdf")
+      ? "application/pdf"
+      : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    let sha256 = "";
+    try {
+      if (typeof crypto !== "undefined" && crypto.subtle) {
+        const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+        sha256 = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+    } catch { sha256 = ""; }
+
+    // Preferred free-tier path: browser PUTs directly to private R2/S3 with
+    // a short-lived presigned URL, bypassing Vercel request-body limits.
+    let directPhase = "presign";
+    try {
+      const presign = await request<{
+        direct_upload: boolean;
+        upload_id?: number;
+        object_key?: string;
+        upload_url?: string;
+        headers?: Record<string, string>;
+        reason?: string;
+      }>("/api/candidates/upload/presign/", {
+        method: "POST",
+        body: JSON.stringify({
+          filename: file.name, content_type: contentType,
+          size_bytes: file.size, sha256: sha256 || undefined,
+        }),
+      });
+      if (presign.direct_upload && presign.upload_url && presign.object_key && presign.upload_id) {
+        directPhase = "put";
+        const put = await fetch(presign.upload_url, {
+          method: "PUT",
+          headers: presign.headers || { "Content-Type": contentType },
+          body: file,
+        });
+        if (!put.ok) throw new ApiError(`Direct storage upload failed (${put.status}). Check the private bucket CORS rule.`, put.status);
+        directPhase = "complete";
+        return request<UploadResult>("/api/candidates/upload/complete/", {
+          method: "POST",
+          body: JSON.stringify({
+            upload_id: presign.upload_id, object_key: presign.object_key,
+            job_id: opts.job_id || undefined, name: opts.name?.trim() || undefined,
+          }),
+        });
+      }
+    } catch (err) {
+      // Completion errors are surfaced directly: the object may already
+      // have been accepted, and multipart retry could confuse the result.
+      if (directPhase === "complete") throw err;
+      // A failed presign/PUT can fall back only when the file is small
+      // enough for the hosting platform request-body limit.
+      if (err instanceof ApiError && err.message.includes("Direct storage upload failed") && file.size > 4 * 1024 * 1024) {
+        throw err;
+      }
+      if (file.size > 4 * 1024 * 1024) {
+        throw new ApiError("Direct upload is unavailable and this file is too large for the fallback upload limit. Configure private R2/S3 storage and bucket CORS.", 413);
+      }
+    }
+
     const form = new FormData();
     form.append("file", file);
     if (opts.job_id) form.append("job_id", opts.job_id);
     if (opts.name?.trim()) form.append("name", opts.name.trim());
-    return request<Candidate>("/api/candidates/upload/", { method: "POST", body: form });
+    return request<UploadResult>("/api/candidates/upload/", { method: "POST", body: form });
   },
 
   jobs: async () => asList(await request<Job[] | { results: Job[] }>("/api/jobs/")),

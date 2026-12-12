@@ -11,6 +11,8 @@ candidate_list = views.CandidateViewSet.as_view({"get": "list", "post": "create"
 candidate_detail = views.CandidateViewSet.as_view(
     {"get": "retrieve", "patch": "partial_update", "put": "update", "delete": "destroy"})
 candidate_upload = views.CandidateViewSet.as_view({"post": "upload"})
+candidate_upload_presign = views.CandidateViewSet.as_view({"post": "upload_presign"})
+candidate_upload_complete = views.CandidateViewSet.as_view({"post": "upload_complete"})
 candidate_evaluate = views.CandidateViewSet.as_view({"post": "evaluate"})
 candidate_download = views.CandidateViewSet.as_view({"get": "resume_download"})
 job_list = views.JobViewSet.as_view({"get": "list", "post": "create"})
@@ -37,9 +39,15 @@ urlpatterns = [
     path("settings/", views.settings_view),
     path("inbound/email", views.InboundEmailView.as_view()),
     path("inbound/email/", views.InboundEmailView.as_view()),
+    path("internal/qstash/evaluate", views.QStashEvaluationView.as_view()),
+    path("internal/qstash/evaluate/", views.QStashEvaluationView.as_view()),
     path("candidates", candidate_list),
     path("candidates/upload", candidate_upload),
     path("candidates/upload/", candidate_upload),
+    path("candidates/upload/presign", candidate_upload_presign),
+    path("candidates/upload/presign/", candidate_upload_presign),
+    path("candidates/upload/complete", candidate_upload_complete),
+    path("candidates/upload/complete/", candidate_upload_complete),
     path("candidates/<int:pk>", candidate_detail),
     path("candidates/<int:pk>/evaluate", candidate_evaluate),
     path("candidates/<int:pk>/evaluate/", candidate_evaluate),

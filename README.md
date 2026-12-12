@@ -6,8 +6,8 @@ upload, are parsed and evaluated in the background, and can be matched against
 a job's requirements with a transparent score breakdown that a human recruiter
 can inspect, question, and override.
 
-The stack is Next.js (dashboard), Django REST Framework (API), Celery
-(background processing), PostgreSQL (data), Redis (broker), Groq (LLM
+The stack is Next.js (dashboard), Django REST Framework (API), Celery or Upstash QStash
+(background processing), PostgreSQL (data), Redis (optional broker), Groq (LLM
 evaluation), Docker (packaging), and GitHub Actions (CI/CD).
 
 > **Honesty note on scope.** This is a working product build, not a claim of a
@@ -82,9 +82,9 @@ flowchart LR
 | --- | --- | --- |
 | `frontend/` | Next.js, React, TypeScript | HR dashboard: candidates, uploads, jobs, match breakdowns |
 | `backend/` | Django, Django REST Framework | API, auth, webhook intake, file validation, scoring logic |
-| Worker | Celery (same image as backend) | Resume parsing, LLM evaluation, match computation |
+| Worker | QStash callback (free tier) or Celery (same image as backend) | Resume parsing, LLM evaluation, match computation |
 | Database | PostgreSQL 16 | Candidates, jobs, evaluations, matches, audit data |
-| Broker | Redis 7 | Celery broker and result backend |
+| Broker | Upstash QStash (free tier) or Redis 7 | Async evaluation dispatch; Redis only for Celery mode |
 | LLM | Groq API | Resume extraction and qualitative evaluation |
 | Storage | Local volume (dev) / private R2 or S3 bucket (prod) | Original resume files |
 | Packaging | Docker, Docker Compose | Local stack and deployable images |
@@ -97,7 +97,7 @@ hirelens-ai/
 ├── frontend/               Next.js dashboard (Dockerfile inside)
 ├── backend/                Django API + Celery worker (Dockerfile inside)
 ├── vercel.json             Vercel Services: frontend + backend container, /api rewrites
-├── render.yaml             Alternative Render blueprint: API + worker + Redis
+├── render.yaml             Optional PAID Render blueprint: API + worker + Redis
 ├── docker-compose.yml      Full local stack: db, redis, backend, worker, frontend
 ├── .env.example            Every environment variable, no real secrets
 ├── .github/workflows/
@@ -237,6 +237,11 @@ hosting platform's secret manager instead of a file. Never commit a real
 | `AWS_S3_ENDPOINT_URL` | R2 / S3-compatible | Storage endpoint, for example the Cloudflare R2 endpoint. |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Production storage | Storage credentials, scoped to the one bucket. |
 | `AWS_S3_REGION_NAME` | No | Storage region (`auto` for R2). |
+| `QSTASH_TOKEN` | Free async mode | Upstash QStash publish token. |
+| `QSTASH_CURRENT_SIGNING_KEY` / `QSTASH_NEXT_SIGNING_KEY` | Free async mode | Verify signed QStash callbacks, including key rotation. |
+| `QSTASH_CALLBACK_URL` | Free async mode | Exact public HTTPS callback URL, ending `/api/internal/qstash/evaluate/`. |
+| `QSTASH_RETRIES` | No | QStash delivery retries. Default `3`. |
+| `DIRECT_UPLOAD_URL_EXPIRY_SECONDS` | No | Presigned R2/S3 PUT lifetime. Default `600`. |
 
 Future Gmail OAuth variables (`GOOGLE_OAUTH_CLIENT_ID` and friends) are
 documented as commented placeholders in `.env.example`. Nothing reads them
@@ -324,6 +329,194 @@ OAuth consent screen, the minimum Gmail read scope, encrypted refresh-token
 storage, and a clear disconnect/delete path for the connected mailbox. The
 placeholder variables in `.env.example` mark where those credentials will go.
 
+## Free-tier deployment (no paid worker)
+
+The supported zero-cost topology is:
+
+| Piece | Free service | Role |
+| --- | --- | --- |
+| Frontend + Django container | Vercel Hobby + Vercel Services | Next.js dashboard and Django API on one origin |
+| Database | Neon Free PostgreSQL | Candidates, jobs, evaluations, audit and idempotency records |
+| Resume files | Cloudflare R2 Free | Private bucket; browser uploads directly with presigned PUT |
+| Async evaluation | Upstash QStash Free | Publishes evaluation jobs and retries the protected Django callback |
+| LLM evaluation | Groq Free or local fallback | Evidence-based evaluation; deterministic local fallback when unavailable |
+
+There is **no paid Celery worker and no Redis requirement** in this mode.
+Celery/Redis remain available for local Docker or an optional paid host.
+
+### How free-tier async evaluation works
+
+1. Upload, email intake or manual re-evaluation creates an
+   `EvaluationRequest` database row with a unique idempotency key.
+2. Django publishes a small JSON message to QStash with that key as
+   `Upstash-Deduplication-Id`.
+3. QStash POSTs to `POST /api/internal/qstash/evaluate/`.
+4. Django verifies the `Upstash-Signature` JWT with the current or next
+   signing key, including issuer, exact callback URL, expiry/not-before and
+   SHA-256 hash of the raw body.
+5. The callback claims the request row. Completed or already-running
+   requests return as duplicates without creating another evaluation or
+   spending Groq quota again. Failed requests can be retried safely.
+6. If QStash publishing fails, HireLens falls back to eager local execution
+   so the candidate is not stranded. A late QStash delivery for the same
+   request is then an idempotent duplicate.
+
+### How direct R2 upload works
+
+Vercel function request bodies are limited, so large resumes must not pass
+through Django in the free deployment.
+
+1. The authenticated browser asks `POST /api/candidates/upload/presign/`
+   for an upload URL.
+2. Django validates workspace membership, filename, content type, size and
+   optional SHA-256, then records a server-chosen object key under
+   `workspaces/<workspace-id>/resumes/direct/`.
+3. The browser PUTs the file directly to the **private** R2 bucket using a
+   short-lived presigned URL.
+4. The browser calls `POST /api/candidates/upload/complete/`. Django checks
+   the exact intent, user, workspace, object key, expiry, object size,
+   content type, magic bytes and SHA-256 before creating the candidate.
+5. Invalid objects are deleted. Repeating completion returns the existing
+   candidate. Downloads still stream through the authenticated HireLens
+   endpoint; the bucket is never public.
+
+If R2/S3 is not configured, the presign endpoint returns
+`direct_upload: false` and the frontend falls back to multipart upload for
+small files. Files above the fallback limit show a clear configuration
+error instead of silently failing.
+
+### Exact setup steps
+
+#### 1. Neon Free
+
+1. Create a Neon project and database.
+2. Copy the **pooled** connection string.
+3. Set it in Vercel as `DATABASE_URL`, including `?sslmode=require`.
+4. Do not paste the connection string into git or chat.
+
+Current Neon Free limits to plan around: 100 CU-hours per project per
+month, 1 GB Postgres storage per project, 5 GB public network transfer per
+project per month, and scale-to-zero after inactivity. Verify current
+limits in Neon before relying on them.
+
+#### 2. Cloudflare R2 Free
+
+1. Create a **private** R2 bucket, for example `hirelens-resumes`.
+2. Do not enable a public `r2.dev` URL or public custom domain.
+3. Create an R2 API token with **Object Read & Write** scoped only to that
+   bucket.
+4. Set in Vercel:
+   - `AWS_STORAGE_BUCKET_NAME=<bucket>`
+   - `AWS_S3_ENDPOINT_URL=https://<account-id>.r2.cloudflarestorage.com`
+   - `AWS_ACCESS_KEY_ID=<token access key id>`
+   - `AWS_SECRET_ACCESS_KEY=<token secret>`
+   - `AWS_S3_REGION_NAME=auto`
+5. Add a bucket CORS rule allowing only your Vercel origin to `PUT` with
+   `Content-Type`. Example for the production origin:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://your-app.vercel.app"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["Content-Type"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+Add preview origins only if you intentionally test direct upload from
+preview deployments. Do not use `*` for candidate resumes.
+
+Current R2 Free allowance to plan around: 10 GB-month Standard storage,
+1 million Class A operations and 10 million Class B operations per month,
+with free egress. Cloudflare may require account/payment-method setup to
+enable R2 even when usage stays inside the free allowance; check the
+account flow before promising a card-free setup. Verify current pricing
+and limits in Cloudflare.
+
+#### 3. Upstash QStash Free
+
+1. Open Upstash Console and select QStash.
+2. Copy `QSTASH_TOKEN`, the current signing key and the next signing key.
+3. Set in Vercel:
+   - `QSTASH_TOKEN=<token>`
+   - `QSTASH_CURRENT_SIGNING_KEY=<current key>`
+   - `QSTASH_NEXT_SIGNING_KEY=<next key>`
+   - `QSTASH_CALLBACK_URL=https://your-app.vercel.app/api/internal/qstash/evaluate/`
+   - `QSTASH_RETRIES=3`
+4. The callback URL must match the public production URL exactly, including
+   scheme, host, path and trailing slash, because it is checked against the
+   signed JWT subject.
+5. Rotate signing keys by updating both current and next values before the
+   old key is retired.
+
+Current QStash Free allowance to plan around: about 500 messages per day
+and limited retries. One evaluation normally uses one QStash message;
+retries and other QStash use count against provider limits. Verify current
+quota in Upstash. When publishing is unavailable, HireLens falls back to
+eager evaluation rather than losing the candidate.
+
+#### 4. Groq Free or local fallback
+
+1. Create a Groq API key and set `GROQ_API_KEY` in Vercel, or leave it empty
+   to use only deterministic local fallback.
+2. Keep workspace daily evaluation/token budgets enabled.
+3. Free Groq limits are per model and organisation and change over time.
+   For example, larger models have much lower daily token allowances than
+   smaller instant models. Check the Groq console limits for the selected
+   `GROQ_MODEL`.
+4. Rate-limit or provider failure switches to local fallback with the reason
+   recorded. It does not invent an LLM result.
+
+#### 5. Vercel Hobby
+
+1. Import this repository with the repository root as project root so
+   `vercel.json` Services are detected.
+2. Set production env vars:
+   - `DJANGO_SECRET_KEY`
+   - `DJANGO_DEBUG=false`
+   - `DJANGO_ALLOWED_HOSTS=.vercel.app` plus any custom domain
+   - `DATABASE_URL`
+   - `INBOUND_EMAIL_SECRET`
+   - `INBOUND_EMAIL_DOMAIN`
+   - all `AWS_*` R2 values above
+   - all `QSTASH_*` values above
+   - `GROQ_API_KEY` or leave empty for local fallback
+   - `RUN_MIGRATIONS=true` for the first deploy only
+3. Leave `NEXT_PUBLIC_API_URL` unset for same-origin `/api/*`.
+4. Leave `REDIS_URL` unset in free mode. QStash dispatch takes precedence;
+   no Celery worker is required.
+5. Deploy, verify `/api/health/`, then set `RUN_MIGRATIONS=false` and
+   redeploy.
+6. Register a test HR account, upload a sample resume larger than the
+   Vercel request-body limit, confirm it lands in private R2, confirm the
+   candidate moves from `processing` to `evaluated`, and download the resume
+   through HireLens.
+
+### Free-tier caveats
+
+- **Vercel Hobby is personal/non-commercial use.** A commercial HR product
+  or paying customers require a plan that permits commercial use, even if
+  technical usage fits Hobby quotas.
+- Vercel container/function cold starts can make the first API or QStash
+  callback request slow. QStash retries and idempotency make that safe, but
+  not instant.
+- Vercel request-body limits still apply to multipart fallback and inbound
+  email webhooks. Direct R2 upload solves dashboard resume uploads; an
+  email provider sending large base64 attachments can still hit platform
+  limits.
+- Neon, R2, QStash and Groq quotas are hard operational limits. Exhaustion
+  can suspend compute, reject storage operations, delay messages or force
+  local fallback.
+- Free services provide weaker support, backup, retention and availability
+  guarantees than paid production infrastructure. Export database backups
+  and monitor quota use before accepting real candidate data.
+- `render.yaml` remains an **optional paid alternative** for an always-on
+  API plus Celery worker. It is not part of, and not required by, the free
+  deployment.
+
 ## Production deployment
 
 Primary target: **Vercel Services + Neon**. This is prepared configuration,
@@ -344,18 +537,16 @@ frontend calls same-origin `/api/*` and no CORS configuration is needed.
 | Resume storage | Cloudflare R2 (S3-compatible) | **Private** bucket via django-storages/boto3, activated when bucket plus both credentials are set. Downloads stream through the authenticated endpoint; no public file URLs. Container disk is ephemeral, so local storage must not be used in production. |
 | Static files | WhiteNoise | `collectstatic` runs in the backend image build by default. |
 | Email intake | Forwarding provider webhook | POST to `https://<your-domain>/api/inbound/email/` with the `X-HireLens-Secret` header. |
-| Background worker | Separate host + Redis (see below) | Vercel's HTTP container service does **not** run a Celery worker. |
+| Background worker | Upstash QStash Free (see above) | QStash retries the signed Django callback; no paid Celery worker is required. |
 
 ### Worker and Redis honesty note
 
-Without `REDIS_URL`, Celery tasks run eagerly in the API process. That keeps
-a single Vercel deployment functional (uploads and webhook intake still
-evaluate), but it is not queued background processing and long evaluations
-occupy request workers. For true background processing, run the worker on a
-separate host with managed Redis. The included `render.yaml` blueprint does
-exactly that (API web service + Celery worker + Key Value Redis, Neon and R2
-shared), and can also serve as the whole backend deployment with the
-frontend on Vercel pointing `NEXT_PUBLIC_API_URL` at the Render API.
+With QStash configured, evaluation is queued through QStash and delivered
+to the signed internal callback. Without QStash or Redis, evaluation runs
+eagerly in the API process as a fallback. For an always-on Celery worker,
+the included `render.yaml` blueprint is an optional paid alternative (API
+web service + Celery worker + Key Value Redis, Neon and R2 shared). It is
+not required for the free deployment.
 
 ### Vercel import checklist
 
@@ -366,8 +557,9 @@ frontend on Vercel pointing `NEXT_PUBLIC_API_URL` at the Render API.
 2. Set production env vars in the Vercel project: `DJANGO_SECRET_KEY`,
    `DJANGO_DEBUG=false`, `DJANGO_ALLOWED_HOSTS=.vercel.app` (plus custom
    domain), `DATABASE_URL` (Neon pooled, `sslmode=require`),
-   `INBOUND_EMAIL_SECRET`, `INBOUND_EMAIL_DOMAIN`, `GROQ_API_KEY`, and the
-   four `AWS_*` storage values. Leave `NEXT_PUBLIC_API_URL` unset.
+   `INBOUND_EMAIL_SECRET`, `INBOUND_EMAIL_DOMAIN`, `GROQ_API_KEY`, the
+   `AWS_*` R2 values and the `QSTASH_*` values from the free-tier section.
+   Leave `NEXT_PUBLIC_API_URL` and `REDIS_URL` unset.
    `VERCEL_URL` and `VERCEL_PROJECT_PRODUCTION_URL` hostnames are trusted
    automatically for allowed hosts and CSRF.
 3. First deploy only: set `RUN_MIGRATIONS=true` so tables are created on
@@ -516,10 +708,10 @@ risk. These guardrails are part of the product design, not afterthoughts:
 - **Demo data is synthetic.** Seeded candidates and jobs are sample data for
   review only, clearly labelled, and say nothing about real-world accuracy.
 - **Production is prepared, not yet deployed.** Vercel Services, Neon, R2,
-  and the Render alternative are configured in-repo, but the actual Vercel
-  project import, env vars, first migration run, and email provider setup
-  still have to happen in the respective accounts. On Vercel alone there is
-  no Celery worker; without Redis, evaluation runs eagerly in-process.
+  QStash and the optional paid Render alternative are configured in-repo,
+  but the actual account setup, env vars, first migration run, bucket CORS
+  and email provider setup still have to happen in the respective accounts.
+  Free mode uses QStash instead of a Celery worker.
 
 ## Development notes
 

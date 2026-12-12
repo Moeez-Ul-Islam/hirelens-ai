@@ -1,13 +1,19 @@
 import base64
 import hashlib
+import json
 import hmac
 import os
+import re
+import uuid
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.db.models import Avg, Count, Q
 from django.http import FileResponse, Http404
+from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes
@@ -15,14 +21,22 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import AuditEvent, Candidate, InboundEmail, Job, JobMatch, Membership, Resume, Workspace
+from .models import (
+    AuditEvent, Candidate, DirectUploadIntent, EvaluationRequest, InboundEmail,
+    Job, JobMatch, Membership, Resume, Workspace,
+)
 from .serializers import (
     CandidateSerializer, EvaluationSerializer, JobMatchSerializer, JobSerializer,
     MembershipSerializer, WorkspaceSerializer,
 )
 from .services.parsing import extract_profile, extract_text, validate_resume_bytes
 from .services.scoring import score_candidate
-from .tasks import trigger_evaluation
+from .services.qstash import qstash_configured, verify_qstash_signature
+from .services.storage import (
+    StorageError, create_presigned_put, delete_object, direct_upload_supported,
+    get_object_bytes, head_object,
+)
+from .tasks import process_evaluation_request, queue_evaluation, trigger_evaluation
 
 User = get_user_model()
 
@@ -141,8 +155,17 @@ def settings_view(request):
             "workspace_slug": workspace.slug,
             "note": "Placeholder address. Point your inbound email provider webhook at the webhook path with the shared-secret header.",
         },
-        "evaluation": {"groq_configured": bool(settings.GROQ_API_KEY),
-                       "fallback": "local_fallback"},
+        "evaluation": {
+            "groq_configured": bool(settings.GROQ_API_KEY),
+            "fallback": "local_fallback",
+            "dispatch_mode": "qstash" if qstash_configured() else (
+                "celery" if not settings.CELERY_TASK_ALWAYS_EAGER else "eager"),
+        },
+        "uploads": {
+            "direct_upload_supported": direct_upload_supported(),
+            "max_resume_mb": settings.MAX_RESUME_SIZE_BYTES // (1024 * 1024),
+            "supported_types": ["pdf", "docx"],
+        },
         "limits": {"max_resume_mb": settings.MAX_RESUME_SIZE_BYTES // (1024 * 1024),
                    "supported_types": ["pdf", "docx"]},
     })
@@ -194,6 +217,42 @@ def create_candidate_with_resume(workspace, filename, data, source, name="", ema
     resume.file.save(os.path.basename(filename or "resume.pdf"), ContentFile(data), save=False)
     resume.save()
     audit(workspace, actor, "candidate.created", "candidate", candidate.pk, {"source": source})
+    return candidate, resume, None
+
+
+def create_candidate_with_stored_resume(workspace, filename, object_key, data, source,
+                                        name="", email="", actor=None):
+    """Create candidate/resume for bytes already in private object storage.
+
+    The Resume.file field points at the existing object key; the file is not
+    uploaded again through Django. Duplicate content returns the existing
+    candidate so the caller can delete the redundant direct-upload object.
+    """
+    sha256 = hashlib.sha256(data).hexdigest()
+    existing = Resume.objects.filter(workspace=workspace, sha256=sha256).select_related("candidate").first()
+    if existing:
+        return existing.candidate, existing, existing
+    text, parse_status, parse_error = extract_text(filename, data)
+    profile = extract_profile(text)
+    candidate = Candidate.objects.create(
+        workspace=workspace,
+        name=name or profile.get("name_guess", ""),
+        email=email or profile.get("email", ""),
+        phone=profile.get("phone", ""),
+        headline=profile.get("headline", ""),
+        source=source,
+        status=Candidate.Status.PROCESSING if parse_status == "parsed" else Candidate.Status.NEW,
+    )
+    resume = Resume(
+        workspace=workspace, candidate=candidate,
+        original_name=os.path.basename(filename or "resume"),
+        sha256=sha256, extracted_text=text,
+        parse_status=parse_status, parse_error=parse_error,
+    )
+    resume.file.name = object_key
+    resume.save()
+    audit(workspace, actor, "candidate.created", "candidate", candidate.pk,
+          {"source": source, "direct_upload": True})
     return candidate, resume, None
 
 
@@ -258,10 +317,179 @@ class CandidateViewSet(viewsets.ModelViewSet):
         )
         if duplicate:
             return Response({"duplicate": True, "candidate": CandidateSerializer(candidate).data}, status=200)
-        evaluation = trigger_evaluation(candidate)
+        evaluation, evaluation_request, queued = queue_evaluation(candidate)
         candidate.refresh_from_db()
         payload = {"duplicate": False, "candidate": CandidateSerializer(candidate).data,
-                   "evaluation": EvaluationSerializer(evaluation).data if evaluation else None}
+                   "evaluation": EvaluationSerializer(evaluation).data if evaluation else None,
+                   "queued": queued,
+                   "evaluation_request_id": evaluation_request.pk}
+        job_id = request.data.get("job_id")
+        if job_id:
+            job = get_object_or_404(Job, pk=job_id, workspace=workspace)
+            payload["match"] = JobMatchSerializer(match_candidate_to_job(workspace, job, candidate)).data
+        return Response(payload, status=201)
+
+
+    @action(detail=False, methods=["post"], url_path="upload/presign")
+    def upload_presign(self, request):
+        """Issue a short-lived direct PUT URL for private R2/S3 storage.
+
+        Returns direct_upload=false instead of an error when object storage
+        is not configured, so the frontend can fall back to multipart upload
+        on local/small deployments.
+        """
+        workspace = require_workspace(request)
+        filename = os.path.basename((request.data.get("filename") or "").strip())
+        content_type = (request.data.get("content_type") or "").strip().lower()
+        try:
+            size_bytes = int(request.data.get("size_bytes") or request.data.get("size") or 0)
+        except (TypeError, ValueError):
+            size_bytes = 0
+        expected_sha256 = (request.data.get("sha256") or "").strip().lower()
+        allowed = {
+            ".pdf": "application/pdf",
+            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }
+        ext = os.path.splitext(filename)[1].lower()
+        if ext not in allowed:
+            return Response({"detail": "Only PDF and DOCX resumes are supported."}, status=400)
+        if content_type and content_type != allowed[ext]:
+            return Response({"detail": "Content type does not match the resume file type."}, status=400)
+        content_type = allowed[ext]
+        if size_bytes <= 0:
+            return Response({"detail": "File is empty."}, status=400)
+        if size_bytes > settings.MAX_RESUME_SIZE_BYTES:
+            return Response({"detail": "File exceeds the resume size limit."}, status=400)
+        if expected_sha256 and not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            return Response({"detail": "Invalid SHA-256 hash."}, status=400)
+        if not direct_upload_supported():
+            return Response({
+                "direct_upload": False,
+                "reason": "Private object storage is not configured; use multipart upload.",
+            })
+        object_key = f"workspaces/{workspace.pk}/resumes/direct/{uuid.uuid4().hex}{ext}"
+        expires_in = int(getattr(settings, "DIRECT_UPLOAD_URL_EXPIRY_SECONDS", 600))
+        intent = DirectUploadIntent.objects.create(
+            workspace=workspace, user=request.user, object_key=object_key,
+            original_name=filename, content_type=content_type,
+            size_bytes=size_bytes, sha256=expected_sha256,
+            expires_at=timezone.now() + timedelta(seconds=expires_in),
+        )
+        try:
+            # Do not sign custom metadata headers here: the browser would
+            # have to echo them exactly and R2 CORS would need to allow
+            # them. Workspace/user binding lives in DirectUploadIntent.
+            upload_url = create_presigned_put(
+                object_key, content_type, expires_in=expires_in,
+            )
+        except StorageError as exc:
+            intent.status = DirectUploadIntent.Status.FAILED
+            intent.error = str(exc)
+            intent.save(update_fields=["status", "error", "updated_at"])
+            return Response({
+                "direct_upload": False,
+                "reason": "Direct upload is unavailable; use multipart upload.",
+            })
+        audit(workspace, request.user, "resume.direct_upload_issued", "direct_upload", intent.pk)
+        return Response({
+            "direct_upload": True,
+            "upload_id": intent.pk,
+            "object_key": object_key,
+            "upload_url": upload_url,
+            "method": "PUT",
+            "headers": {"Content-Type": content_type},
+            "expires_in": expires_in,
+        })
+
+    @action(detail=False, methods=["post"], url_path="upload/complete")
+    def upload_complete(self, request):
+        """Validate a direct-uploaded object and create/queue the candidate."""
+        workspace = require_workspace(request)
+        upload_id = request.data.get("upload_id")
+        object_key = (request.data.get("object_key") or "").strip()
+        with transaction.atomic():
+            intent = (
+                DirectUploadIntent.objects.select_for_update()
+                .filter(pk=upload_id, workspace=workspace, user=request.user)
+                .first()
+            )
+            if intent is None:
+                return Response({"detail": "Upload intent not found."}, status=404)
+            if intent.object_key != object_key:
+                return Response({"detail": "Object key does not match this upload."}, status=400)
+            if intent.status == DirectUploadIntent.Status.COMPLETED and intent.candidate_id:
+                candidate = intent.candidate
+                return Response({
+                    "duplicate": True, "queued": candidate.status == Candidate.Status.PROCESSING,
+                    "candidate": CandidateSerializer(candidate).data,
+                    "evaluation": EvaluationSerializer(candidate.evaluations.first()).data
+                    if candidate.evaluations.first() else None,
+                })
+            if intent.status != DirectUploadIntent.Status.PENDING:
+                return Response({"detail": "This upload can no longer be completed."}, status=400)
+            if intent.expires_at < timezone.now():
+                intent.status = DirectUploadIntent.Status.EXPIRED
+                intent.save(update_fields=["status", "updated_at"])
+                return Response({"detail": "This upload URL has expired. Please upload again."}, status=400)
+            # Claim completion before reading the object so concurrent or
+            # repeated completion calls cannot create two candidates. A
+            # validation failure below marks the intent failed.
+            intent.status = DirectUploadIntent.Status.COMPLETED
+            intent.completed_at = timezone.now()
+            intent.save(update_fields=["status", "completed_at", "updated_at"])
+
+        try:
+            head = head_object(object_key)
+            actual_size = int(head.get("ContentLength") or 0)
+            actual_type = (head.get("ContentType") or "").lower()
+            if actual_size != intent.size_bytes:
+                raise StorageError("Uploaded file size does not match the upload request.")
+            if actual_type and actual_type != intent.content_type:
+                raise StorageError("Uploaded file type does not match the upload request.")
+            data = get_object_bytes(object_key, settings.MAX_RESUME_SIZE_BYTES)
+        except StorageError as exc:
+            delete_object(object_key)
+            intent.status = DirectUploadIntent.Status.FAILED
+            intent.error = str(exc)
+            intent.save(update_fields=["status", "error", "updated_at"])
+            return Response({"detail": str(exc)}, status=400)
+
+        error = validate_resume_bytes(intent.original_name, data, settings.MAX_RESUME_SIZE_BYTES)
+        actual_sha256 = hashlib.sha256(data).hexdigest()
+        if not error and intent.sha256 and not hmac.compare_digest(actual_sha256, intent.sha256):
+            error = "Uploaded file hash does not match the upload request."
+        if error:
+            delete_object(object_key)
+            intent.status = DirectUploadIntent.Status.FAILED
+            intent.error = error
+            intent.save(update_fields=["status", "error", "updated_at"])
+            return Response({"detail": error}, status=400)
+
+        candidate, resume, duplicate = create_candidate_with_stored_resume(
+            workspace, intent.original_name, object_key, data,
+            Candidate.Source.UPLOAD,
+            name=request.data.get("name", ""), email=request.data.get("email", ""),
+            actor=request.user,
+        )
+        intent.candidate = candidate
+        intent.save(update_fields=["candidate", "updated_at"])
+        if duplicate:
+            # The existing resume already has its own stored object.
+            delete_object(object_key)
+            return Response({
+                "duplicate": True, "queued": False,
+                "candidate": CandidateSerializer(candidate).data,
+                "evaluation": EvaluationSerializer(candidate.evaluations.first()).data
+                if candidate.evaluations.first() else None,
+            })
+        evaluation, evaluation_request, queued = queue_evaluation(candidate)
+        candidate.refresh_from_db()
+        payload = {
+            "duplicate": False, "queued": queued,
+            "evaluation_request_id": evaluation_request.pk,
+            "candidate": CandidateSerializer(candidate).data,
+            "evaluation": EvaluationSerializer(evaluation).data if evaluation else None,
+        }
         job_id = request.data.get("job_id")
         if job_id:
             job = get_object_or_404(Job, pk=job_id, workspace=workspace)
@@ -272,11 +500,12 @@ class CandidateViewSet(viewsets.ModelViewSet):
     def evaluate(self, request, pk=None):
         workspace = require_workspace(request)
         candidate = get_object_or_404(Candidate, pk=pk, workspace=workspace)
-        evaluation = trigger_evaluation(candidate)
+        evaluation, evaluation_request, queued = queue_evaluation(candidate)
         candidate.refresh_from_db()
         return Response({"candidate": CandidateSerializer(candidate).data,
                          "evaluation": EvaluationSerializer(evaluation).data if evaluation else None,
-                         "queued": evaluation is None})
+                         "queued": queued,
+                         "evaluation_request_id": evaluation_request.pk})
 
     @action(detail=True, methods=["get"], url_path="resume/download")
     def resume_download(self, request, pk=None):
@@ -401,7 +630,7 @@ class InboundEmailView(APIView):
                     extracted_text=inbound.body_text,
                     parse_status=Resume.ParseStatus.PARSED if len(inbound.body_text) >= 50 else Resume.ParseStatus.NEEDS_OCR,
                 )
-            evaluation = trigger_evaluation(candidate)
+            evaluation, evaluation_request, queued = queue_evaluation(candidate)
             inbound.status = InboundEmail.Status.PROCESSED
             inbound.candidate = candidate
             inbound.save(update_fields=["status", "candidate"])
@@ -412,9 +641,51 @@ class InboundEmailView(APIView):
                 "duplicate": False, "inbound_email_id": inbound.pk,
                 "candidate": CandidateSerializer(candidate).data,
                 "evaluation": EvaluationSerializer(evaluation).data if evaluation else None,
+                "queued": queued,
+                "evaluation_request_id": evaluation_request.pk,
             }, status=201)
         except Exception as exc:
             inbound.status = InboundEmail.Status.FAILED
             inbound.error = f"{type(exc).__name__}: {exc}"
             inbound.save(update_fields=["status", "error"])
             return Response({"detail": "Failed to process inbound email."}, status=500)
+
+
+class QStashEvaluationView(APIView):
+    """Protected QStash callback. Signature verification uses raw body."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    parser_classes = []
+
+    def post(self, request):
+        raw_body = request.body or b""
+        expected_url = getattr(settings, "QSTASH_CALLBACK_URL", "") or ""
+        if not verify_qstash_signature(
+            request.headers.get("Upstash-Signature", ""), raw_body, expected_url
+        ):
+            return Response({"detail": "Invalid QStash signature."}, status=401)
+        try:
+            payload = json.loads(raw_body.decode() or "{}")
+        except Exception:
+            return Response({"detail": "Invalid JSON body."}, status=400)
+        req = EvaluationRequest.objects.filter(
+            pk=payload.get("evaluation_request_id"),
+            idempotency_key=payload.get("idempotency_key"),
+            candidate_id=payload.get("candidate_id"),
+            workspace_id=payload.get("workspace_id"),
+        ).first()
+        if req is None:
+            return Response({"detail": "Evaluation request not found."}, status=404)
+        try:
+            evaluation, duplicate = process_evaluation_request(req.pk)
+        except Exception:
+            # 500 asks QStash to retry; the request row makes retry safe.
+            return Response({"detail": "Evaluation failed; retry requested."}, status=500)
+        return Response({
+            "ok": True,
+            "duplicate": duplicate,
+            "evaluation_request_id": req.pk,
+            "evaluation_id": evaluation.pk if evaluation else None,
+            "status": "completed" if evaluation else "processing",
+        })

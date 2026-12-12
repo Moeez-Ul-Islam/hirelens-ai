@@ -87,6 +87,15 @@ export type DashboardStats = {
   pipeline: Record<string, number>;
 };
 
+export type UploadResult = {
+  duplicate: boolean;
+  queued: boolean;
+  evaluation_request_id?: number;
+  candidate: Candidate;
+  evaluation?: Evaluation | null;
+  match?: Match | null;
+};
+
 export type Settings = {
   workspace: Workspace;
   inbound_email_address?: string | null;

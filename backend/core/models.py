@@ -196,3 +196,75 @@ class InboundEmail(models.Model):
     class Meta:
         unique_together = ("workspace", "message_id")
         ordering = ["-created_at"]
+
+
+class EvaluationRequest(models.Model):
+    """Idempotency record for one queued evaluation.
+
+    QStash/Celery retries and duplicate callbacks claim this row instead of
+    creating another evaluation or spending Groq quota again.
+    """
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="evaluation_requests")
+    candidate = models.ForeignKey(Candidate, on_delete=models.CASCADE, related_name="evaluation_requests")
+    evaluation = models.ForeignKey(
+        Evaluation, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="evaluation_requests",
+    )
+    idempotency_key = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
+    dispatch_mode = models.CharField(max_length=30, default="eager")
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.QUEUED)
+    attempts = models.PositiveIntegerField(default=0)
+    qstash_message_id = models.CharField(max_length=200, blank=True)
+    last_error = models.TextField(blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["workspace", "status"])]
+
+
+class DirectUploadIntent(models.Model):
+    """Server-issued direct-to-R2/S3 upload intent.
+
+    Completion is accepted only for the exact workspace, user, object key,
+    filename, content type and size recorded when the presigned URL was
+    issued. Repeating completion returns the already-created candidate.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+        EXPIRED = "expired", "Expired"
+
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="direct_uploads")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="direct_uploads")
+    candidate = models.ForeignKey(
+        Candidate, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="direct_uploads",
+    )
+    object_key = models.CharField(max_length=500, unique=True)
+    original_name = models.CharField(max_length=300)
+    content_type = models.CharField(max_length=200)
+    size_bytes = models.PositiveBigIntegerField()
+    sha256 = models.CharField(max_length=64, blank=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    expires_at = models.DateTimeField()
+    completed_at = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["workspace", "status"])]

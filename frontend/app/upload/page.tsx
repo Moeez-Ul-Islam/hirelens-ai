@@ -25,12 +25,13 @@ export default function UploadPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<Candidate | null>(null);
+  const [queued, setQueued] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { api.jobs().then(setJobs).catch(() => setJobs([])); }, []);
 
   const pick = (next: File | null) => {
-    setError(""); setResult(null);
+    setError(""); setResult(null); setQueued(false);
     if (!next) { setFile(null); return; }
     const problem = validateFile(next);
     if (problem) { setError(problem); setFile(null); return; }
@@ -45,10 +46,15 @@ export default function UploadPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!file) { setError("Choose a resume file first."); return; }
-    setBusy(true); setError(""); setResult(null);
+    setBusy(true); setError(""); setResult(null); setQueued(false);
     try {
-      const candidate = await api.uploadCandidate(file, { job_id: jobId || undefined, name: name || undefined });
-      setResult(candidate);
+      const upload = await api.uploadCandidate(file, { job_id: jobId || undefined, name: name || undefined });
+      setResult({
+        ...upload.candidate,
+        latest_evaluation: upload.evaluation ?? upload.candidate.latest_evaluation,
+        matches: upload.match ? [upload.match] : upload.candidate.matches,
+      });
+      setQueued(Boolean(upload.queued));
       setFile(null); setName("");
       if (inputRef.current) inputRef.current.value = "";
     } catch (err) {
@@ -111,9 +117,9 @@ export default function UploadPage() {
 
             {error && <p role="alert" className="rounded-lg bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700 ring-1 ring-inset ring-rose-200 dark:bg-rose-400/10 dark:text-rose-300 dark:ring-rose-400/25">{error}</p>}
             <button type="submit" disabled={busy || !file} className={`${btnPrimary} w-full py-3 sm:w-auto sm:px-8`}>
-              {busy ? "Uploading and evaluating…" : "Upload and evaluate"}
+              {busy ? "Uploading…" : "Upload and evaluate"}
             </button>
-            {busy && <p className="text-[13px] text-muted dark:text-white/55">Extracting text and running the evaluation. This can take a few seconds.</p>}
+            {busy && <p className="text-[13px] text-muted dark:text-white/55">Uploading securely. Evaluation may finish in the background on the free tier.</p>}
           </form>
         </Card>
 
@@ -156,7 +162,12 @@ export default function UploadPage() {
                   {evaluation.profile.skills.slice(0, 10).map((s) => <Chip key={s}>{s}</Chip>)}
                 </div>
               )}
-              {!evaluation && (
+              {queued && !evaluation && (
+                <p className="mt-4 text-sm leading-relaxed text-muted dark:text-white/60">
+                  Evaluation is queued in the background. Refresh the candidate profile in a few moments to see the report.
+                </p>
+              )}
+              {!queued && !evaluation && (
                 <p className="mt-4 text-sm leading-relaxed text-muted dark:text-white/60">
                   The candidate was added. Open the profile to run the evaluation report.
                 </p>

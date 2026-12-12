@@ -1,7 +1,9 @@
-# HireLens AI — Render Blueprint (alternative backend deployment)
+# HireLens AI — Render Blueprint (OPTIONAL PAID alternative)
 #
-# Primary production target is Vercel Services (see vercel.json + README).
-# This blueprint is the alternative when a real Celery worker is wanted:
+# This blueprint is NOT required for the free-tier deployment. The free
+# target is Vercel Hobby + Neon + R2 + Upstash QStash (see README).
+# Render Starter web/worker services are paid. Use this only when a real
+# always-on Celery worker is wanted:
 # Render runs the API and the worker as separate Docker services with a
 # managed Redis (Key Value) broker, while Postgres stays on Neon and resume
 # files stay in a private R2/S3 bucket.

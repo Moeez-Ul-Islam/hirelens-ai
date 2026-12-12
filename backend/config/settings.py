@@ -240,3 +240,25 @@ WORKSPACE_DAILY_TOKEN_LIMIT = int(os.environ.get("WORKSPACE_DAILY_TOKEN_LIMIT", 
 WORKSPACE_DAILY_COST_LIMIT_USD = float(os.environ.get("WORKSPACE_DAILY_COST_LIMIT_USD", "0"))
 INBOUND_EMAIL_SECRET = os.environ.get("INBOUND_EMAIL_SECRET", "")
 INBOUND_EMAIL_DOMAIN = os.environ.get("INBOUND_EMAIL_DOMAIN", "inbound.hirelens.local")
+
+# Free-tier async dispatch through Upstash QStash. When token, callback URL
+# and current signing key are all set, evaluations are published to QStash
+# and delivered back to /api/internal/qstash/evaluate/. This replaces a paid
+# always-on Celery worker in the Vercel Hobby deployment. Without QStash,
+# the existing Celery/eager behaviour above is unchanged.
+QSTASH_TOKEN = os.environ.get("QSTASH_TOKEN", "")
+QSTASH_CURRENT_SIGNING_KEY = os.environ.get("QSTASH_CURRENT_SIGNING_KEY", "")
+# Upstash calls the rotation key "next"; accept "previous" as an alias.
+QSTASH_NEXT_SIGNING_KEY = (
+    os.environ.get("QSTASH_NEXT_SIGNING_KEY", "")
+    or os.environ.get("QSTASH_PREVIOUS_SIGNING_KEY", "")
+)
+QSTASH_CALLBACK_URL = os.environ.get("QSTASH_CALLBACK_URL", "")
+QSTASH_API_URL = os.environ.get("QSTASH_API_URL", "https://qstash.upstash.io")
+QSTASH_RETRIES = int(os.environ.get("QSTASH_RETRIES", "3"))
+QSTASH_PUBLISH_TIMEOUT_SECONDS = float(os.environ.get("QSTASH_PUBLISH_TIMEOUT_SECONDS", "10"))
+QSTASH_CLOCK_TOLERANCE_SECONDS = int(os.environ.get("QSTASH_CLOCK_TOLERANCE_SECONDS", "30"))
+# A running request older than this may be reclaimed by a QStash retry if the
+# original callback process died before recording completion/failure.
+EVALUATION_REQUEST_STALE_SECONDS = int(os.environ.get("EVALUATION_REQUEST_STALE_SECONDS", "900"))
+DIRECT_UPLOAD_URL_EXPIRY_SECONDS = int(os.environ.get("DIRECT_UPLOAD_URL_EXPIRY_SECONDS", "600"))
