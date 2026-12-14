@@ -10,7 +10,7 @@
 # Startup: entrypoint.sh serves gunicorn on $PORT; migrations run only when
 # RUN_MIGRATIONS=true. Passing a command (Celery worker) execs it instead.
 
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
