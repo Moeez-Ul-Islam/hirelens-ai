@@ -1,14 +1,17 @@
 import hashlib
+import os
+import secrets
 
 from django.contrib.auth import get_user_model
-from django.core.management.base import BaseCommand
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
 
 from core.models import Candidate, Job, Membership, Resume, Workspace
 from core.tasks import run_evaluation
 from core.views import match_candidate_to_job
 
 DEMO_EMAIL = "demo@hirelens.local"
-DEMO_PASSWORD = "DemoPass123!"
+DEMO_PASSWORD = os.environ.get("HIRELENS_DEMO_PASSWORD", "")
 
 SAMPLE_JOBS = [
     {
@@ -75,12 +78,15 @@ class Command(BaseCommand):
     help = "Create idempotent demo user, workspace, sample jobs/candidates (is_sample=True)."
 
     def handle(self, *args, **options):
+        if not settings.DEBUG and os.environ.get("ALLOW_DEMO_SEED") != "true":
+            raise CommandError("Refusing to seed demo data outside DEBUG.")
+        password = DEMO_PASSWORD or secrets.token_urlsafe(18)
         User = get_user_model()
         user, created = User.objects.get_or_create(
             username=DEMO_EMAIL, defaults={"email": DEMO_EMAIL, "first_name": "Demo"}
         )
         if created:
-            user.set_password(DEMO_PASSWORD)
+            user.set_password(password)
             user.save()
         workspace, _ = Workspace.objects.get_or_create(
             slug="demo-workspace", defaults={"name": "Demo Workspace"}
@@ -119,7 +125,7 @@ class Command(BaseCommand):
                 match_candidate_to_job(workspace, job, candidate)
 
         self.stdout.write(self.style.SUCCESS(
-            f"Demo ready: {DEMO_EMAIL} / {DEMO_PASSWORD} "
+            f"Demo ready: {DEMO_EMAIL} / {password if created else '<existing password unchanged>'} "
             f"(workspace '{workspace.slug}', {len(jobs)} sample jobs, "
             f"{len(SAMPLE_CANDIDATES)} sample candidates)"
         ))

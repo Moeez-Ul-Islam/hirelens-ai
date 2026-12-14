@@ -11,7 +11,7 @@ from core.tests.test_scoring_parsing import RESUME_TEXT, make_docx_bytes, make_p
 TEST_MEDIA = tempfile.mkdtemp(prefix="hirelens-test-media-")
 
 
-@override_settings(MEDIA_ROOT=TEST_MEDIA, GROQ_API_KEY="", INBOUND_EMAIL_SECRET="test-secret")
+@override_settings(MEDIA_ROOT=TEST_MEDIA, GROQ_API_KEY="", )
 class ApiTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -90,7 +90,7 @@ class ApiTests(TestCase):
         self.assertEqual(stats.data["total_candidates"], 1)
         settings_resp = client.get("/api/settings")
         self.assertIn("inbound_email", settings_resp.data)
-        self.assertNotIn("test-secret", str(settings_resp.data))
+        self.assertNotIn("inbound_secret", settings_resp.data)
 
     def test_workspace_isolation(self):
         client_a, _ = self.auth_client("a@example.com", "Alpha")
@@ -126,8 +126,10 @@ class ApiTests(TestCase):
         self.assertEqual(len(matches.data), 1)
 
     def test_inbound_webhook_secret_and_duplicate(self):
-        _, data = self.auth_client()
+        client, data = self.auth_client()
         slug = data["workspace"]["slug"]
+        rotated = client.post("/api/settings", {"rotate_inbound_secret": True}, format="json")
+        secret = rotated.data["inbound_secret"]
         payload = {
             "workspace_slug": slug, "message_id": "msg-1",
             "from_email": "candidate@example.com", "subject": "Application",
@@ -142,13 +144,13 @@ class ApiTests(TestCase):
         self.assertEqual(bad.status_code, 401)
 
         ok = self.client.post("/api/inbound/email", payload, format="json",
-                              HTTP_X_HIRELENS_SECRET="test-secret")
+                              HTTP_X_HIRELENS_SECRET=secret)
         self.assertEqual(ok.status_code, 201, ok.content)
         self.assertEqual(ok.data["candidate"]["source"], "email")
         self.assertEqual(ok.data["candidate"]["status"], "evaluated")
 
         duplicate = self.client.post("/api/inbound/email", payload, format="json",
-                                     HTTP_X_HIRELENS_SECRET="test-secret")
+                                     HTTP_X_HIRELENS_SECRET=secret)
         self.assertEqual(duplicate.status_code, 200)
         self.assertTrue(duplicate.data["duplicate"])
         self.assertEqual(Candidate.objects.count(), 1)
@@ -163,8 +165,9 @@ class ApiTests(TestCase):
     def test_seed_demo_idempotent(self):
         from django.core.management import call_command
 
-        call_command("seed_demo")
-        call_command("seed_demo")
+        with override_settings(DEBUG=True):
+            call_command("seed_demo")
+            call_command("seed_demo")
         self.assertEqual(Candidate.objects.filter(is_sample=True).count(), 3)
         self.assertEqual(Job.objects.filter(is_sample=True).count(), 2)
         for candidate in Candidate.objects.filter(is_sample=True):

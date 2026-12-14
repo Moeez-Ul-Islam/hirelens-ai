@@ -1,3 +1,4 @@
+import re
 """Hallucination and API-cost controls for Groq evaluation. All offline:
 httpx.post is mocked, no live Groq call is ever made."""
 import json
@@ -68,7 +69,9 @@ class GroqControlTests(TestCase):
         payload = post.call_args.kwargs["json"]
         self.assertEqual(payload["max_tokens"], 321)
         prompt = payload["messages"][0]["content"]
-        self.assertLessEqual(len(prompt.rsplit("<resume>",1)[1].split("</resume>")[0].strip()), 200)
+        match=re.search(r"<(RESUME_[0-9a-f]+)>\n(.*)\n</\1>", prompt, re.S)
+        self.assertIsNotNone(match)
+        self.assertLessEqual(len(match.group(2).strip()), 200)
 
     def test_transient_failure_retries_exactly_once(self):
         with patch("httpx.post", side_effect=[fake_response(500), fake_response()]) as post:

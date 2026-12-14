@@ -17,6 +17,9 @@
 #   URLs point at localhost.
 # - NEXT_PUBLIC_API_URL is baked into the frontend at BUILD time (Next.js
 #   public env vars). Changing it requires `docker compose build frontend`.
+# - All published ports bind to 127.0.0.1 only. POSTGRES_PASSWORD and
+#   REDIS_PASSWORD are required (no defaults) and must be URL-safe
+#   (e.g. `openssl rand -hex 32`) because they are embedded in URLs.
 # - The backend entrypoint runs migrations only when RUN_MIGRATIONS=true.
 #   Compose defaults it to true for local convenience; production defaults
 #   to false and migrations are an explicit release step (see README).
@@ -27,13 +30,15 @@ x-backend-env: &backend-env
   DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
   DJANGO_DEBUG: ${DJANGO_DEBUG:-false}
   DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
-  DATABASE_URL: postgres://${POSTGRES_USER:-hirelens}:${POSTGRES_PASSWORD:-hirelens_local_only}@db:5432/${POSTGRES_DB:-hirelens}
-  REDIS_URL: redis://redis:6379/0
-  CELERY_BROKER_URL: redis://redis:6379/0
-  CELERY_RESULT_BACKEND: redis://redis:6379/1
+  DATABASE_URL: postgres://${POSTGRES_USER:-hirelens}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-hirelens}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+  CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/1
   GROQ_API_KEY: ${GROQ_API_KEY:-}
   GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
-  INBOUND_EMAIL_SECRET: ${INBOUND_EMAIL_SECRET:-}
+  # Per-workspace inbound secrets are generated/rotated in Settings;
+  # the legacy global secret is intentionally not passed through.
+  INBOUND_EMAIL_SECRET: ""
   CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
   CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-http://localhost:3000}
   DJANGO_WSGI_MODULE: ${DJANGO_WSGI_MODULE:-config.wsgi}
@@ -45,6 +50,13 @@ x-backend-env: &backend-env
   AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
   AWS_S3_REGION_NAME: ${AWS_S3_REGION_NAME:-auto}
   RUN_MIGRATIONS: ${RUN_MIGRATIONS:-false}
+  ENABLE_DJANGO_ADMIN: ${ENABLE_DJANGO_ADMIN:-false}
+  API_TOKEN_TTL_DAYS: ${API_TOKEN_TTL_DAYS:-7}
+  GROQ_ENABLED: ${GROQ_ENABLED:-true}
+  GLOBAL_DAILY_EVAL_LIMIT: ${GLOBAL_DAILY_EVAL_LIMIT:-500}
+  GLOBAL_DAILY_TOKEN_LIMIT: ${GLOBAL_DAILY_TOKEN_LIMIT:-2000000}
+  GLOBAL_DAILY_COST_LIMIT_USD: ${GLOBAL_DAILY_COST_LIMIT_USD:-0}
+  DIRECT_UPLOAD_URL_EXPIRY_SECONDS: ${DIRECT_UPLOAD_URL_EXPIRY_SECONDS:-180}
 
 services:
   db:
@@ -53,10 +65,10 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-hirelens}
       POSTGRES_USER: ${POSTGRES_USER:-hirelens}
-      # Local-only default. Override in .env; never use this in production.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hirelens_local_only}
+      # Required, no default: set a strong URL-safe value in .env.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -69,13 +81,15 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -97,7 +111,7 @@ services:
       WEB_THREADS: ${WEB_THREADS:-2}
       GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
       # Uploaded resumes (local storage mode). Shared with the worker.
       - media_data:/app/media
@@ -160,7 +174,7 @@ services:
       PORT: "3000"
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     depends_on:
       backend:
         condition: service_started

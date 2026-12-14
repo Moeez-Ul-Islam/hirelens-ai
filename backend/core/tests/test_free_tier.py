@@ -34,7 +34,7 @@ def qstash_signature(raw_body, key="current-key", url=CALLBACK):
 
 
 @override_settings(
-    MEDIA_ROOT=TEST_MEDIA, GROQ_API_KEY="", INBOUND_EMAIL_SECRET="test-secret",
+    MEDIA_ROOT=TEST_MEDIA, GROQ_API_KEY="", 
     QSTASH_TOKEN="qstash-token", QSTASH_CALLBACK_URL=CALLBACK,
     QSTASH_CURRENT_SIGNING_KEY="current-key", QSTASH_NEXT_SIGNING_KEY="next-key",
     QSTASH_API_URL="https://qstash.example", QSTASH_RETRIES=3,
@@ -118,7 +118,7 @@ def _uploaded_docx():
 
 
 @override_settings(
-    MEDIA_ROOT=TEST_MEDIA, GROQ_API_KEY="", INBOUND_EMAIL_SECRET="test-secret",
+    MEDIA_ROOT=TEST_MEDIA, GROQ_API_KEY="", 
     QSTASH_TOKEN="", QSTASH_CALLBACK_URL="", QSTASH_CURRENT_SIGNING_KEY="",
     USE_S3_STORAGE=True, AWS_STORAGE_BUCKET_NAME="private-bucket",
 )
@@ -168,15 +168,18 @@ class DirectUploadTests(TestCase):
         with patch("core.views.head_object", return_value={
             "ContentLength": len(self.data),
             "ContentType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        }), patch("core.views.get_object_bytes", return_value=self.data):
+        }), patch("core.views.get_object_bytes", return_value=self.data), patch("core.views.copy_object") as copy_mock, patch("core.views.delete_object") as delete_mock:
             complete = self.client.post("/api/candidates/upload/complete/", payload, format="json")
+            copy_mock.assert_called_once()
+            delete_mock.assert_called_once_with(presign.data["object_key"])
         self.assertEqual(complete.status_code, 201, complete.content)
         self.assertFalse(complete.data["duplicate"])
         self.assertEqual(complete.data["candidate"]["status"], "evaluated")
         self.assertEqual(Candidate.objects.count(), 1)
         self.assertEqual(Evaluation.objects.count(), 1)
         resume = Candidate.objects.get().resumes.get()
-        self.assertEqual(resume.file.name, presign.data["object_key"])
+        self.assertIn("/resumes/final/", resume.file.name)
+        self.assertNotEqual(resume.file.name, presign.data["object_key"])
         self.assertEqual(resume.sha256, self.sha256)
 
         repeat = self.client.post("/api/candidates/upload/complete/", payload, format="json")

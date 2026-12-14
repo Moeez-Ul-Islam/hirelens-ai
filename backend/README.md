@@ -28,7 +28,7 @@ Celery worker (only needed when `REDIS_URL` is set and eager mode is off):
 
 See `.env.example`: `DATABASE_URL` (Postgres; SQLite fallback when unset),
 `REDIS_URL`, `CELERY_TASK_ALWAYS_EAGER`, `GROQ_API_KEY`, `GROQ_MODEL`,
-`INBOUND_EMAIL_SECRET`, `CORS_ALLOWED_ORIGINS` (default localhost:3000),
+`CORS_ALLOWED_ORIGINS` (default localhost:3000),
 `MEDIA_ROOT` (private resume storage, served only via authenticated download).
 
 ## API (all under `/api/`, token auth: `Authorization: Token <token>`)
@@ -45,7 +45,7 @@ See `.env.example`: `DATABASE_URL` (Postgres; SQLite fallback when unset),
 - `GET/POST jobs/`, `GET/PATCH/DELETE jobs/{id}/`
 - `POST jobs/{id}/match/{candidate_id}`, `GET jobs/{id}/matches/`
 - `GET dashboard/stats`, `GET settings` (workspace + inbound address placeholder, no secrets)
-- `POST inbound/email` webhook, header `X-HireLens-Secret: <INBOUND_EMAIL_SECRET>`,
+- `POST inbound/email` webhook, header `X-HireLens-Secret: <per-workspace secret rotated in Settings>`,
   JSON `{workspace_slug|workspace_id, message_id, from_email, subject, body_text,
   attachments:[{filename, content_base64}]}` — duplicate `message_id`/file hash detected
 

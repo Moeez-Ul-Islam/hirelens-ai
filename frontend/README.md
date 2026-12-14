@@ -16,7 +16,7 @@ Scripts: `dev`, `build`, `start`, `lint`, `typecheck`, `test` (vitest unit tests
 ## API contract
 
 Base URL comes from `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`).
-Auth token is stored in `localStorage` and sent as `Authorization: Token <token>`.
+Auth token is stored in `sessionStorage` (tab session only; user/workspace state is kept in memory, never persisted) and sent as `Authorization: Token <token>`.
 
 - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
 - `GET /api/dashboard/stats`

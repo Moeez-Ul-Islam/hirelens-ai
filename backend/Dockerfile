@@ -45,7 +45,7 @@ COPY . .
 ARG COLLECTSTATIC=true
 RUN mkdir -p /app/media /app/staticfiles /app/private_media \
     && if [ "$COLLECTSTATIC" = "true" ]; then \
-         DJANGO_SECRET_KEY=build-only-not-a-real-secret \
+         DJANGO_SECRET_KEY=build-only-not-a-real-secret-0123456789abcdef \
          DJANGO_DEBUG=false \
          python manage.py collectstatic --noinput; \
        fi \

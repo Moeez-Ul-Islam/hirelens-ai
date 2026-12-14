@@ -24,7 +24,23 @@ def evaluation_cache_key(resume, text):
 
 def workspace_budget_block_reason(workspace):
     """Return a reason string when today's Groq budget is exhausted."""
+    if not getattr(settings, "GROQ_ENABLED", True):
+        return "AI evaluation is disabled by the global kill switch; used local fallback."
     today = timezone.localdate()
+    global_today = Evaluation.objects.filter(method=Evaluation.Method.GROQ, created_at__date=today).exclude(usage__cached=True)
+    global_eval_limit = int(getattr(settings, "GLOBAL_DAILY_EVAL_LIMIT", 0) or 0)
+    if global_eval_limit and global_today.count() >= global_eval_limit:
+        return "Global daily AI evaluation limit reached; used local fallback."
+    global_token_limit = int(getattr(settings, "GLOBAL_DAILY_TOKEN_LIMIT", 0) or 0)
+    if global_token_limit:
+        global_used = sum((e.usage or {}).get("total_tokens", 0) for e in global_today.only("usage"))
+        if global_used >= global_token_limit:
+            return "Global daily AI token budget reached; used local fallback."
+    global_cost_limit = float(getattr(settings, "GLOBAL_DAILY_COST_LIMIT_USD", 0) or 0)
+    if global_cost_limit:
+        global_spent = global_today.aggregate(total=Sum("estimated_cost_usd"))["total"] or 0
+        if global_spent >= global_cost_limit:
+            return "Global daily AI cost budget reached; used local fallback."
     todays = Evaluation.objects.filter(
         workspace=workspace, method=Evaluation.Method.GROQ,
         created_at__date=today).exclude(usage__cached=True)
@@ -234,6 +250,15 @@ def queue_evaluation(candidate):
     fails, evaluation falls back to eager execution; a late QStash delivery
     for the same request is then a harmless duplicate callback.
     """
+    cooldown = int(getattr(settings, "EVALUATION_COOLDOWN_SECONDS", 60) or 0)
+    if cooldown:
+        recent = EvaluationRequest.objects.filter(
+            candidate=candidate,
+            created_at__gte=timezone.now() - timezone.timedelta(seconds=cooldown),
+            status__in=[EvaluationRequest.Status.QUEUED, EvaluationRequest.Status.RUNNING, EvaluationRequest.Status.COMPLETED],
+        ).order_by("-created_at").first()
+        if recent:
+            return recent.evaluation, recent, recent.status in (EvaluationRequest.Status.QUEUED, EvaluationRequest.Status.RUNNING)
     if qstash_configured():
         mode = "qstash"
     elif not getattr(settings, "CELERY_TASK_ALWAYS_EAGER", True):

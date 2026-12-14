@@ -3,9 +3,9 @@
 #
 # Default (no arguments): serve the API with gunicorn on $PORT.
 #   - Vercel container service and Render web service both use this path.
-#   - Migrations run ONLY when RUN_MIGRATIONS=true (default: false, safe).
-#     Set it true for the first production deploy / a single release
-#     instance, then back to false. Never enable it on every replica.
+#   - Migrations run under a PostgreSQL advisory lock on startup so a
+#     code deploy cannot serve against an old schema. Set
+#     DISABLE_AUTO_MIGRATIONS=true only when migrations are run separately.
 # With arguments: exec them instead, e.g. the Celery worker command from
 # docker-compose / render.yaml:
 #   celery -A config worker --loglevel=info
@@ -15,9 +15,9 @@ if [ "$#" -gt 0 ]; then
   exec "$@"
 fi
 
-if [ "${RUN_MIGRATIONS:-false}" = "true" ]; then
-  echo "RUN_MIGRATIONS=true: applying database migrations..."
-  python manage.py migrate --noinput
+if [ "${DISABLE_AUTO_MIGRATIONS:-false}" != "true" ]; then
+  echo "Applying database migrations with lock..."
+  python manage.py migrate_with_lock
 fi
 
 exec gunicorn "${DJANGO_WSGI_MODULE:-config.wsgi}:application" \

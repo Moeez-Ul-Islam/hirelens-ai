@@ -31,13 +31,15 @@ def _client():
     )
 
 
-def create_presigned_put(object_key, content_type, metadata=None, expires_in=600):
+def create_presigned_put(object_key, content_type, metadata=None, expires_in=180, content_length=None):
     """Return a short-lived presigned PUT URL for exactly one object key."""
     params = {
         "Bucket": settings.AWS_STORAGE_BUCKET_NAME,
         "Key": object_key,
         "ContentType": content_type,
     }
+    if content_length is not None:
+        params["ContentLength"] = int(content_length)
     if metadata:
         params["Metadata"] = {str(k): str(v) for k, v in metadata.items()}
     try:
@@ -82,3 +84,14 @@ def delete_object(object_key):
     except Exception:
         # Cleanup is best effort. The database record remains authoritative.
         pass
+
+
+def copy_object(source_key, destination_key, content_type):
+    try:
+        _client().copy_object(
+            Bucket=settings.AWS_STORAGE_BUCKET_NAME,
+            CopySource={"Bucket": settings.AWS_STORAGE_BUCKET_NAME, "Key": source_key},
+            Key=destination_key, ContentType=content_type, MetadataDirective="REPLACE",
+        )
+    except Exception as exc:
+        raise StorageError(f"Could not finalize uploaded object: {type(exc).__name__}: {exc}") from exc

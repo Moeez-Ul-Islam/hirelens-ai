@@ -53,9 +53,6 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: llama-3.3-70b-versatile
-      - key: INBOUND_EMAIL_SECRET
-        sync: false
-      - key: INBOUND_EMAIL_DOMAIN
         sync: false
       # Private resume storage (R2/S3). All four required for durable files;
       # without them resumes land on ephemeral container disk and are lost.
@@ -103,9 +100,6 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: llama-3.3-70b-versatile
-      - key: INBOUND_EMAIL_SECRET
-        sync: false
-      - key: AWS_STORAGE_BUCKET_NAME
         sync: false
       - key: AWS_S3_ENDPOINT_URL
         sync: false

@@ -4,26 +4,37 @@ import json
 import hmac
 import os
 import re
+import secrets
+import time
 import uuid
 from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.core.mail import send_mail
+from django.core.validators import validate_email
 from django.db.models import Avg, Count, Q
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponse
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status, viewsets
-from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .authentication import hash_token, issue_token
 from .models import (
-    AuditEvent, Candidate, DirectUploadIntent, EvaluationRequest, InboundEmail,
-    Job, JobMatch, Membership, Resume, Workspace,
+    AccountToken, ApiToken, AuditEvent, Candidate, DirectUploadIntent,
+    EvaluationRequest, InboundEmail, Job, JobMatch, Membership, Resume,
+    UserSecurityProfile, Workspace,
+)
+from .throttles import (
+    InboundThrottle, LoginThrottle, PasswordResetThrottle, RegisterThrottle,
+    SensitiveActionThrottle,
 )
 from .serializers import (
     CandidateSerializer, EvaluationSerializer, JobMatchSerializer, JobSerializer,
@@ -33,8 +44,8 @@ from .services.parsing import extract_profile, extract_text, validate_resume_byt
 from .services.scoring import score_candidate
 from .services.qstash import qstash_configured, verify_qstash_signature
 from .services.storage import (
-    StorageError, create_presigned_put, delete_object, direct_upload_supported,
-    get_object_bytes, head_object,
+    StorageError, copy_object, create_presigned_put, delete_object,
+    direct_upload_supported, get_object_bytes, head_object,
 )
 from .tasks import process_evaluation_request, queue_evaluation, trigger_evaluation
 
@@ -71,6 +82,53 @@ def require_workspace(request):
     return workspace
 
 
+def get_membership(request, workspace):
+    return Membership.objects.filter(user=request.user, workspace=workspace).first()
+
+
+def require_owner(request, workspace):
+    membership = get_membership(request, workspace)
+    if not membership or membership.role != Membership.Role.OWNER:
+        raise Http404("Owner access required.")
+    return membership
+
+
+def require_writer(request, workspace):
+    membership = get_membership(request, workspace)
+    if not membership or membership.role == Membership.Role.VIEWER:
+        raise Http404("Write access required.")
+    return membership
+
+
+def no_store(response):
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+def rotate_inbound_secret(workspace):
+    raw = secrets.token_urlsafe(48)
+    workspace.inbound_secret_hash = hashlib.sha256(raw.encode()).hexdigest()
+    workspace.inbound_secret_rotated_at = timezone.now()
+    workspace.save(update_fields=["inbound_secret_hash", "inbound_secret_rotated_at", "updated_at"])
+    return raw
+
+
+def issue_account_token(user, purpose, hours):
+    raw = secrets.token_urlsafe(48)
+    AccountToken.objects.filter(user=user, purpose=purpose, used_at__isnull=True).update(used_at=timezone.now())
+    AccountToken.objects.create(user=user, purpose=purpose, key_hash=hash_token(raw), expires_at=timezone.now() + timedelta(hours=hours))
+    return raw
+
+
+def send_account_email(user, subject, path, raw):
+    base = getattr(settings, "FRONTEND_BASE_URL", "") or ""
+    link = f"{base.rstrip('/')}{path}?token={raw}" if base else f"{path}?token={raw}"
+    try:
+        send_mail(subject, f"Use this link within the expiry window:\n{link}", settings.DEFAULT_FROM_EMAIL, [user.email], fail_silently=True)
+    except Exception:
+        pass
+
+
 def user_payload(user):
     return {
         "id": user.pk, "email": user.email, "username": user.username,
@@ -87,42 +145,125 @@ def health(request):
 
 class RegisterView(APIView):
     permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [RegisterThrottle]
 
     def post(self, request):
-        email = (request.data.get("email") or "").strip().lower()
-        password = request.data.get("password") or ""
-        name = (request.data.get("name") or "").strip()
-        company = (request.data.get("company_name") or request.data.get("workspace_name") or "").strip()
-        if not email or "@" not in email:
+        email = str(request.data.get("email") or "").strip().lower()[:254]
+        password = str(request.data.get("password") or "")
+        name = str(request.data.get("name") or "").strip()[:150]
+        company = str(request.data.get("company_name") or request.data.get("workspace_name") or "").strip()[:200]
+        try:
+            validate_email(email)
+        except ValidationError:
             return Response({"detail": "A valid email is required."}, status=400)
-        if len(password) < 8:
-            return Response({"detail": "Password must be at least 8 characters."}, status=400)
+        if len(password) > 128:
+            return Response({"detail": "Password is too long."}, status=400)
+        try:
+            validate_password(password)
+        except ValidationError as exc:
+            return Response({"detail": " ".join(exc.messages)}, status=400)
         if User.objects.filter(username=email).exists() or User.objects.filter(email=email).exists():
-            return Response({"detail": "An account with this email already exists."}, status=400)
+            return Response({"detail": "Unable to create an account with these details."}, status=400)
         first, _, last = name.partition(" ")
-        user = User.objects.create_user(username=email, email=email, password=password,
-                                        first_name=first, last_name=last)
-        workspace = Workspace.objects.create(name=company or f"{name or email.split('@')[0]}'s Workspace")
-        Membership.objects.create(workspace=workspace, user=user, role=Membership.Role.OWNER)
-        token, _ = Token.objects.get_or_create(user=user)
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(username=email, email=email, password=password, first_name=first[:150], last_name=last[:150])
+                workspace = Workspace.objects.create(name=company or f"{name or email.split('@')[0]}'s Workspace")
+                Membership.objects.create(workspace=workspace, user=user, role=Membership.Role.OWNER)
+                UserSecurityProfile.objects.create(user=user)
+        except Exception:
+            return Response({"detail": "Unable to create an account with these details."}, status=400)
+        raw_verify = issue_account_token(user, AccountToken.Purpose.EMAIL_VERIFY, 48)
+        send_account_email(user, "Verify your HireLens email", "/verify-email", raw_verify)
         audit(workspace, user, "workspace.created", "workspace", workspace.pk)
-        return Response({"token": token.key, "user": user_payload(user),
-                         "workspace": WorkspaceSerializer(workspace).data}, status=201)
+        return no_store(Response({"token": issue_token(user), "user": user_payload(user), "workspace": WorkspaceSerializer(workspace).data}, status=201))
 
 
 class LoginView(APIView):
     permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [LoginThrottle]
 
     def post(self, request):
-        email = (request.data.get("email") or request.data.get("username") or "").strip().lower()
-        password = request.data.get("password") or ""
+        email = str(request.data.get("email") or request.data.get("username") or "").strip().lower()[:254]
+        password = str(request.data.get("password") or "")[:128]
         user = authenticate(request, username=email, password=password)
         if user is None:
             return Response({"detail": "Invalid email or password."}, status=400)
-        token, _ = Token.objects.get_or_create(user=user)
         workspace = get_workspace_for_user(user)
-        return Response({"token": token.key, "user": user_payload(user),
-                         "workspace": WorkspaceSerializer(workspace).data if workspace else None})
+        return no_store(Response({"token": issue_token(user), "user": user_payload(user), "workspace": WorkspaceSerializer(workspace).data if workspace else None}))
+
+
+class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        token = getattr(request, "auth", None)
+        if isinstance(token, ApiToken):
+            token.revoked_at = timezone.now()
+            token.save(update_fields=["revoked_at"])
+        if request.data.get("all_sessions"):
+            ApiToken.objects.filter(user=request.user, revoked_at__isnull=True).update(revoked_at=timezone.now())
+        return Response({"detail": "Signed out."})
+
+
+class PasswordResetRequestView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [PasswordResetThrottle]
+
+    def post(self, request):
+        email = str(request.data.get("email") or "").strip().lower()[:254]
+        user = User.objects.filter(email=email, is_active=True).first()
+        if user:
+            raw = issue_account_token(user, AccountToken.Purpose.PASSWORD_RESET, 1)
+            send_account_email(user, "Reset your HireLens password", "/reset-password", raw)
+        return Response({"detail": "If an account exists, a reset link has been sent."})
+
+
+class PasswordResetConfirmView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [PasswordResetThrottle]
+
+    def post(self, request):
+        raw = str(request.data.get("token") or "")
+        password = str(request.data.get("password") or "")
+        if len(password) > 128:
+            return Response({"detail": "Password is too long."}, status=400)
+        token = AccountToken.objects.select_related("user").filter(key_hash=hash_token(raw), purpose=AccountToken.Purpose.PASSWORD_RESET, used_at__isnull=True, expires_at__gt=timezone.now()).first()
+        if token is None:
+            return Response({"detail": "Reset link is invalid or expired."}, status=400)
+        try:
+            validate_password(password, user=token.user)
+        except ValidationError as exc:
+            return Response({"detail": " ".join(exc.messages)}, status=400)
+        with transaction.atomic():
+            token.user.set_password(password)
+            token.user.save(update_fields=["password"])
+            token.used_at = timezone.now()
+            token.save(update_fields=["used_at"])
+            ApiToken.objects.filter(user=token.user, revoked_at__isnull=True).update(revoked_at=timezone.now())
+        return Response({"detail": "Password updated. Please sign in again."})
+
+
+class EmailVerifyView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [PasswordResetThrottle]
+
+    def post(self, request):
+        raw = str(request.data.get("token") or "")
+        token = AccountToken.objects.select_related("user").filter(key_hash=hash_token(raw), purpose=AccountToken.Purpose.EMAIL_VERIFY, used_at__isnull=True, expires_at__gt=timezone.now()).first()
+        if token is None:
+            return Response({"detail": "Verification link is invalid or expired."}, status=400)
+        profile, _ = UserSecurityProfile.objects.get_or_create(user=token.user)
+        profile.email_verified_at = timezone.now()
+        profile.save(update_fields=["email_verified_at"])
+        token.used_at = timezone.now()
+        token.save(update_fields=["used_at"])
+        return Response({"detail": "Email verified."})
 
 
 def get_workspace_for_user(user):
@@ -138,37 +279,36 @@ def me(request):
                      "workspace": WorkspaceSerializer(workspace).data if workspace else None})
 
 
-@api_view(["GET"])
+@api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def settings_view(request):
     workspace = require_workspace(request)
-    membership = Membership.objects.filter(user=request.user, workspace=workspace).first()
-    return Response({
+    membership = get_membership(request, workspace)
+    is_owner = bool(membership and membership.role == Membership.Role.OWNER)
+    rotated_secret = None
+    if request.method == "POST":
+        require_owner(request, workspace)
+        if request.data.get("rotate_inbound_secret"):
+            rotated_secret = rotate_inbound_secret(workspace)
+            audit(workspace, request.user, "inbound_secret.rotated", "workspace", workspace.pk)
+    payload = {
         "workspace": WorkspaceSerializer(workspace).data,
         "role": membership.role if membership else None,
-        "inbound_email_address": f"resumes+{workspace.slug}@{settings.INBOUND_EMAIL_DOMAIN}",
-        "webhook_url": request.build_absolute_uri("/api/inbound/email/"),
-        "email_connected": False,
-        "inbound_email": {
-            "address": f"resumes+{workspace.slug}@{settings.INBOUND_EMAIL_DOMAIN}",
-            "webhook_path": "/api/inbound/email",
-            "workspace_slug": workspace.slug,
-            "note": "Placeholder address. Point your inbound email provider webhook at the webhook path with the shared-secret header.",
-        },
-        "evaluation": {
-            "groq_configured": bool(settings.GROQ_API_KEY),
-            "fallback": "local_fallback",
-            "dispatch_mode": "qstash" if qstash_configured() else (
-                "celery" if not settings.CELERY_TASK_ALWAYS_EAGER else "eager"),
-        },
-        "uploads": {
-            "direct_upload_supported": direct_upload_supported(),
-            "max_resume_mb": settings.MAX_RESUME_SIZE_BYTES // (1024 * 1024),
-            "supported_types": ["pdf", "docx"],
-        },
-        "limits": {"max_resume_mb": settings.MAX_RESUME_SIZE_BYTES // (1024 * 1024),
-                   "supported_types": ["pdf", "docx"]},
-    })
+        "uploads": {"direct_upload_supported": direct_upload_supported(), "max_resume_mb": settings.MAX_RESUME_SIZE_BYTES // (1024 * 1024), "supported_types": ["pdf", "docx"]},
+        "limits": {"max_resume_mb": settings.MAX_RESUME_SIZE_BYTES // (1024 * 1024), "supported_types": ["pdf", "docx"]},
+    }
+    if is_owner:
+        payload.update({
+            "inbound_email_address": f"resumes+{workspace.slug}@{settings.INBOUND_EMAIL_DOMAIN}",
+            "webhook_url": request.build_absolute_uri("/api/inbound/email/"),
+            "email_connected": False,
+            "inbound_secret_configured": bool(workspace.inbound_secret_hash),
+            "inbound_email": {"address": f"resumes+{workspace.slug}@{settings.INBOUND_EMAIL_DOMAIN}", "webhook_path": "/api/inbound/email", "workspace_slug": workspace.slug, "note": "Rotate a per-workspace secret in Settings and send it as X-HireLens-Secret, or sign timestamp.raw_body with X-HireLens-Signature."},
+            "evaluation": {"groq_configured": bool(settings.GROQ_API_KEY and getattr(settings, "GROQ_ENABLED", True)), "fallback": "local_fallback", "dispatch_mode": "qstash" if qstash_configured() else ("celery" if not settings.CELERY_TASK_ALWAYS_EAGER else "eager")},
+        })
+        if rotated_secret:
+            payload["inbound_secret"] = rotated_secret
+    return no_store(Response(payload))
 
 
 @api_view(["GET"])
@@ -279,6 +419,7 @@ def match_candidate_to_job(workspace, job, candidate):
 
 class CandidateViewSet(viewsets.ModelViewSet):
     serializer_class = CandidateSerializer
+    throttle_classes = [SensitiveActionThrottle]
 
     def get_queryset(self):
         workspace = require_workspace(self.request)
@@ -298,12 +439,32 @@ class CandidateViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         workspace = require_workspace(self.request)
+        require_writer(self.request, workspace)
         candidate = serializer.save(workspace=workspace)
         audit(workspace, self.request.user, "candidate.created", "candidate", candidate.pk, {"source": "manual"})
+
+    def perform_update(self, serializer):
+        workspace = require_workspace(self.request)
+        require_writer(self.request, workspace)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        workspace = require_workspace(self.request)
+        require_owner(self.request, workspace)
+        candidate_id = instance.pk
+        for resume in list(instance.resumes.all()):
+            if resume.file:
+                try:
+                    resume.file.delete(save=False)
+                except Exception:
+                    pass
+        instance.delete()
+        audit(workspace, self.request.user, "candidate.deleted", "candidate", candidate_id)
 
     @action(detail=False, methods=["post"], url_path="upload")
     def upload(self, request):
         workspace = require_workspace(request)
+        require_writer(request, workspace)
         uploaded = request.FILES.get("file") or request.FILES.get("resume")
         if uploaded is None:
             return Response({"detail": "A resume file is required (field: file)."}, status=400)
@@ -368,7 +529,7 @@ class CandidateViewSet(viewsets.ModelViewSet):
                 "reason": "Private object storage is not configured; use multipart upload.",
             })
         object_key = f"workspaces/{workspace.pk}/resumes/direct/{uuid.uuid4().hex}{ext}"
-        expires_in = int(getattr(settings, "DIRECT_UPLOAD_URL_EXPIRY_SECONDS", 600))
+        expires_in = min(300, int(getattr(settings, "DIRECT_UPLOAD_URL_EXPIRY_SECONDS", 180)))
         intent = DirectUploadIntent.objects.create(
             workspace=workspace, user=request.user, object_key=object_key,
             original_name=filename, content_type=content_type,
@@ -380,7 +541,7 @@ class CandidateViewSet(viewsets.ModelViewSet):
             # have to echo them exactly and R2 CORS would need to allow
             # them. Workspace/user binding lives in DirectUploadIntent.
             upload_url = create_presigned_put(
-                object_key, content_type, expires_in=expires_in,
+                object_key, content_type, expires_in=expires_in, content_length=size_bytes,
             )
         except StorageError as exc:
             intent.status = DirectUploadIntent.Status.FAILED
@@ -397,7 +558,7 @@ class CandidateViewSet(viewsets.ModelViewSet):
             "object_key": object_key,
             "upload_url": upload_url,
             "method": "PUT",
-            "headers": {"Content-Type": content_type},
+            "headers": {"Content-Type": content_type, "Content-Length": str(size_bytes)},
             "expires_in": expires_in,
         })
 
@@ -465,8 +626,18 @@ class CandidateViewSet(viewsets.ModelViewSet):
             intent.save(update_fields=["status", "error", "updated_at"])
             return Response({"detail": error}, status=400)
 
+        final_key = f"workspaces/{workspace.pk}/resumes/final/{uuid.uuid4().hex}{os.path.splitext(intent.original_name)[1].lower()}"
+        try:
+            copy_object(object_key, final_key, intent.content_type)
+        except StorageError as exc:
+            delete_object(object_key)
+            intent.status = DirectUploadIntent.Status.FAILED
+            intent.error = str(exc)
+            intent.save(update_fields=["status", "error", "updated_at"])
+            return Response({"detail": "Could not finalize upload. Please try again."}, status=400)
+        delete_object(object_key)
         candidate, resume, duplicate = create_candidate_with_stored_resume(
-            workspace, intent.original_name, object_key, data,
+            workspace, intent.original_name, final_key, data,
             Candidate.Source.UPLOAD,
             name=request.data.get("name", ""), email=request.data.get("email", ""),
             actor=request.user,
@@ -475,7 +646,7 @@ class CandidateViewSet(viewsets.ModelViewSet):
         intent.save(update_fields=["candidate", "updated_at"])
         if duplicate:
             # The existing resume already has its own stored object.
-            delete_object(object_key)
+            delete_object(final_key)
             return Response({
                 "duplicate": True, "queued": False,
                 "candidate": CandidateSerializer(candidate).data,
@@ -499,6 +670,7 @@ class CandidateViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def evaluate(self, request, pk=None):
         workspace = require_workspace(request)
+        require_writer(request, workspace)
         candidate = get_object_or_404(Candidate, pk=pk, workspace=workspace)
         evaluation, evaluation_request, queued = queue_evaluation(candidate)
         candidate.refresh_from_db()
@@ -514,13 +686,24 @@ class CandidateViewSet(viewsets.ModelViewSet):
         resume = candidate.resumes.exclude(file="").exclude(file__isnull=True).first()
         if resume is None or not resume.file:
             raise Http404("No resume file for this candidate.")
+        try:
+            with resume.file.open("rb") as stream:
+                data = stream.read(settings.MAX_RESUME_SIZE_BYTES + 1)
+        except Exception:
+            raise Http404("Resume file is unavailable.")
+        if len(data) > settings.MAX_RESUME_SIZE_BYTES or (resume.sha256 and not hmac.compare_digest(hashlib.sha256(data).hexdigest(), resume.sha256)):
+            audit(workspace, request.user, "resume.integrity_failed", "candidate", candidate.pk)
+            return Response({"detail": "Resume integrity check failed."}, status=409)
         audit(workspace, request.user, "resume.downloaded", "candidate", candidate.pk)
-        return FileResponse(resume.file.open("rb"), as_attachment=True,
-                            filename=resume.original_name or "resume")
+        response = HttpResponse(data, content_type="application/octet-stream")
+        safe_name = os.path.basename(resume.original_name or "resume").replace('"', "")
+        response["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+        return no_store(response)
 
 
 class JobViewSet(viewsets.ModelViewSet):
     serializer_class = JobSerializer
+    throttle_classes = [SensitiveActionThrottle]
 
     def get_queryset(self):
         workspace = require_workspace(self.request)
@@ -532,18 +715,32 @@ class JobViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         workspace = require_workspace(self.request)
+        require_writer(self.request, workspace)
         job = serializer.save(workspace=workspace)
         audit(workspace, self.request.user, "job.created", "job", job.pk)
+
+    def perform_update(self, serializer):
+        require_writer(self.request, require_workspace(self.request))
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        workspace = require_workspace(self.request)
+        require_owner(self.request, workspace)
+        job_id = instance.pk
+        instance.delete()
+        audit(workspace, self.request.user, "job.deleted", "job", job_id)
 
     @action(detail=True, methods=["get"])
     def matches(self, request, pk=None):
         workspace = require_workspace(request)
         job = get_object_or_404(Job, pk=pk, workspace=workspace)
-        return Response(JobMatchSerializer(job.matches.select_related("candidate"), many=True).data)
+        matches = job.matches.select_related("candidate")[:200]
+        return no_store(Response(JobMatchSerializer(matches, many=True).data))
 
     @action(detail=True, methods=["post"], url_path=r"match/(?P<candidate_id>[0-9]+)")
     def match(self, request, pk=None, candidate_id=None):
         workspace = require_workspace(request)
+        require_writer(request, workspace)
         job = get_object_or_404(Job, pk=pk, workspace=workspace)
         candidate = get_object_or_404(Candidate, pk=candidate_id, workspace=workspace)
         match = match_candidate_to_job(workspace, job, candidate)
@@ -555,23 +752,32 @@ class JobViewSet(viewsets.ModelViewSet):
 class InboundEmailView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [InboundThrottle]
 
     def post(self, request):
-        secret = settings.INBOUND_EMAIL_SECRET
-        provided = request.headers.get("X-HireLens-Secret", "")
-        if not secret:
-            return Response({"detail": "Inbound email is not configured."}, status=503)
-        if not hmac.compare_digest(provided, secret):
-            return Response({"detail": "Invalid shared secret."}, status=401)
-
         data = request.data
         workspace = None
         if data.get("workspace_id"):
             workspace = Workspace.objects.filter(pk=data["workspace_id"]).first()
         elif data.get("workspace_slug"):
             workspace = Workspace.objects.filter(slug=data["workspace_slug"]).first()
-        if workspace is None:
-            return Response({"detail": "Workspace not found."}, status=404)
+        if workspace is None or not workspace.inbound_secret_hash:
+            return Response({"detail": "Invalid inbound credentials."}, status=401)
+        provided = request.headers.get("X-HireLens-Secret", "")
+        secret_ok = bool(provided) and hmac.compare_digest(hashlib.sha256(provided.encode()).hexdigest(), workspace.inbound_secret_hash)
+        signature = request.headers.get("X-HireLens-Signature", "")
+        timestamp = request.headers.get("X-HireLens-Timestamp", "")
+        signature_ok = False
+        if signature and timestamp and provided:
+            try:
+                ts = int(timestamp)
+            except ValueError:
+                ts = 0
+            if abs(int(time.time()) - ts) <= 300:
+                expected = hmac.new(provided.encode(), f"{timestamp}.".encode() + (request.body or b""), hashlib.sha256).hexdigest()
+                signature_ok = hmac.compare_digest(expected, signature.removeprefix("sha256="))
+        if not secret_ok or (signature and not signature_ok):
+            return Response({"detail": "Invalid inbound credentials."}, status=401)
         message_id = (data.get("message_id") or "").strip()
         if not message_id:
             return Response({"detail": "message_id is required."}, status=400)
@@ -581,21 +787,33 @@ class InboundEmailView(APIView):
             return Response({"duplicate": True, "inbound_email_id": existing.pk,
                              "candidate_id": existing.candidate_id}, status=200)
 
-        inbound = InboundEmail.objects.create(
-            workspace=workspace, message_id=message_id,
-            sender=(data.get("from_email") or "")[:254],
-            subject=(data.get("subject") or "")[:500],
-            body_text=data.get("body_text") or "",
-        )
+        body_text = str(data.get("body_text") or "")[:200000]
         attachments = data.get("attachments") or []
+        if not isinstance(attachments, list) or len(attachments) > int(getattr(settings, "MAX_INBOUND_ATTACHMENTS", 5)):
+            return Response({"detail": "Too many attachments."}, status=400)
+        inbound = InboundEmail.objects.create(
+            workspace=workspace, message_id=message_id[:500],
+            sender=str(data.get("from_email") or "")[:254],
+            subject=str(data.get("subject") or "")[:500],
+            body_text=body_text,
+        )
         candidate = None
         try:
+            total_bytes = 0
             for attachment in attachments:
-                filename = attachment.get("filename") or "resume.pdf"
+                if not isinstance(attachment, dict):
+                    continue
+                filename = os.path.basename(str(attachment.get("filename") or "resume.pdf"))[:300]
+                encoded = str(attachment.get("content_base64") or "")
+                if len(encoded) > (settings.MAX_RESUME_SIZE_BYTES * 4 // 3 + 1024):
+                    continue
                 try:
-                    raw = base64.b64decode(attachment.get("content_base64") or "", validate=True)
+                    raw = base64.b64decode(encoded, validate=True)
                 except Exception:
                     continue
+                total_bytes += len(raw)
+                if total_bytes > int(getattr(settings, "MAX_INBOUND_TOTAL_BYTES", 20*1024*1024)):
+                    break
                 if validate_resume_bytes(filename, raw, settings.MAX_RESUME_SIZE_BYTES):
                     continue
                 cand, resume, duplicate = create_candidate_with_resume(
@@ -652,6 +870,7 @@ class InboundEmailView(APIView):
 
 
 class QStashEvaluationView(APIView):
+    throttle_classes = [InboundThrottle]
     """Protected QStash callback. Signature verification uses raw body."""
 
     permission_classes = [AllowAny]

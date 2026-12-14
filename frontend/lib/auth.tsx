@@ -9,12 +9,15 @@ type AuthState = {
   role: string | null;
   loading: boolean;
   signIn: (data: AuthResponse) => void;
-  signOut: () => void;
+  signOut: () => Promise<void>;
   refresh: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
-const CACHE_KEY = "hirelens_auth_cache";
+// Legacy key from builds that cached user/workspace PII in localStorage.
+// It is only ever removed now; auth state lives in memory and is re-fetched
+// from /api/auth/me on load.
+const LEGACY_CACHE_KEY = "hirelens_auth_cache";
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -22,45 +25,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [role, setRole] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const persist = useCallback((u: User | null, w: Workspace | null, r: string | null) => {
+  const setAuthState = useCallback((u: User | null, w: Workspace | null, r: string | null) => {
     setUser(u); setWorkspace(w); setRole(r);
-    try {
-      if (u) window.localStorage.setItem(CACHE_KEY, JSON.stringify({ user: u, workspace: w, role: r }));
-      else window.localStorage.removeItem(CACHE_KEY);
-    } catch { /* storage unavailable */ }
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!getToken()) { persist(null, null, null); setLoading(false); return; }
+    if (!getToken()) { setAuthState(null, null, null); setLoading(false); return; }
     try {
       const me = await api.me();
-      persist(me.user, me.workspace, me.role ?? null);
+      setAuthState(me.user, me.workspace, me.role ?? null);
     } catch (e) {
       // Only drop the session on an explicit auth rejection, not a network blip.
       if (e && typeof e === "object" && "status" in e && (e as { status: number }).status === 401) {
-        setToken(null); persist(null, null, null);
+        setToken(null); setAuthState(null, null, null);
       }
     } finally { setLoading(false); }
-  }, [persist]);
+  }, [setAuthState]);
 
   useEffect(() => {
     try {
-      const raw = window.localStorage.getItem(CACHE_KEY);
-      if (raw && getToken()) {
-        const cached = JSON.parse(raw);
-        setUser(cached.user ?? null); setWorkspace(cached.workspace ?? null); setRole(cached.role ?? null);
-      }
-    } catch { /* ignore */ }
+      window.localStorage.removeItem(LEGACY_CACHE_KEY);
+      window.sessionStorage.removeItem(LEGACY_CACHE_KEY);
+    } catch { /* storage unavailable */ }
     void refresh();
   }, [refresh]);
 
   const signIn = useCallback((data: AuthResponse) => {
     setToken(data.token);
-    persist(data.user, data.workspace, data.role ?? null);
+    setAuthState(data.user, data.workspace, data.role ?? null);
     setLoading(false);
-  }, [persist]);
+  }, [setAuthState]);
 
-  const signOut = useCallback(() => { setToken(null); persist(null, null, null); }, [persist]);
+  const signOut = useCallback(async () => {
+    // Revoke server-side first, while the token is still available, then
+    // clear local state even if the request fails (offline, already expired).
+    try {
+      if (getToken()) await api.logout();
+    } catch { /* local sign-out proceeds regardless */ }
+    finally {
+      setToken(null);
+      setAuthState(null, null, null);
+    }
+  }, [setAuthState]);
 
   return (
     <AuthContext.Provider value={{ user, workspace, role, loading, signIn, signOut, refresh }}>

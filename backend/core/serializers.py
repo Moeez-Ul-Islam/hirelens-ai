@@ -22,7 +22,7 @@ class ResumeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Resume
-        fields = ["id", "original_name", "sha256", "parse_status", "parse_error",
+        fields = ["id", "original_name", "parse_status",
                   "is_sample", "has_file", "created_at"]
 
     def get_has_file(self, obj):
@@ -33,9 +33,7 @@ class EvaluationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Evaluation
         fields = ["id", "profile", "key_qualities", "strengths", "gaps", "risks",
-                  "interview_questions", "method", "model_name", "prompt_version",
-                  "usage", "estimated_cost_usd", "evidence_verification",
-                  "error", "created_at"]
+                  "interview_questions", "method", "created_at"]
 
 
 class CandidateSerializer(serializers.ModelSerializer):
@@ -66,6 +64,16 @@ class JobSerializer(serializers.ModelSerializer):
                   "min_experience_years", "education", "is_sample", "created_at", "updated_at"]
         read_only_fields = ["id", "is_sample", "created_at", "updated_at"]
 
+    def validate_description(self, value):
+        if len(value or "") > 20000:
+            raise serializers.ValidationError("Description is too long.")
+        return value
+
+    def validate_min_experience_years(self, value):
+        if value < 0 or value > 60:
+            raise serializers.ValidationError("Experience must be between 0 and 60 years.")
+        return value
+
     def validate_must_have_skills(self, value):
         return self._validate_skill_list(value)
 
@@ -77,10 +85,12 @@ class JobSerializer(serializers.ModelSerializer):
         if value is None:
             return []
         if isinstance(value, str):
-            return [s.strip() for s in value.split(",") if s.strip()]
+            value = [s.strip() for s in value.split(",") if s.strip()]
         if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
             raise serializers.ValidationError("Must be a list of skill strings.")
-        return value
+        if len(value) > 50 or any(len(s) > 100 for s in value):
+            raise serializers.ValidationError("Skill list is too large.")
+        return [s.strip() for s in value if s.strip()]
 
 
 class JobMatchSerializer(serializers.ModelSerializer):

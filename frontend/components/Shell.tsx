@@ -73,7 +73,7 @@ export default function Shell({ children }: { children: ReactNode }) {
 
   const workspaceName = workspace?.name || workspace?.company_name || "Your workspace";
   const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
-  const logout = () => { signOut(); router.replace("/login"); };
+  const logout = async () => { await signOut(); router.replace("/login"); };
 
   return (
     <div className="flex min-h-screen flex-col text-ink dark:text-white">
@@ -105,7 +105,7 @@ export default function Shell({ children }: { children: ReactNode }) {
               Upload resume
             </Link>
             <DarkToggle />
-            <button type="button" onClick={logout} aria-label="Sign out" title="Sign out"
+            <button type="button" onClick={() => void logout()} aria-label="Sign out" title="Sign out"
               className="hidden h-11 w-11 items-center justify-center rounded-full border border-line bg-white/70 text-muted transition hover:border-rose-200 hover:text-rose-600 dark:border-white/15 dark:bg-white/5 dark:text-white/70 dark:hover:text-rose-300 lg:flex">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></svg>
             </button>
@@ -135,7 +135,7 @@ export default function Shell({ children }: { children: ReactNode }) {
                   {item.label === "Upload" ? "Upload resume" : item.label}
                 </Link>
               ))}
-              <button type="button" onClick={logout} className="flex min-h-11 items-center gap-3 rounded-xl px-3.5 text-left text-sm font-medium text-muted transition hover:bg-rose-50 hover:text-rose-600 dark:text-white/70 dark:hover:bg-rose-400/10 dark:hover:text-rose-300">
+              <button type="button" onClick={() => void logout()} className="flex min-h-11 items-center gap-3 rounded-xl px-3.5 text-left text-sm font-medium text-muted transition hover:bg-rose-50 hover:text-rose-600 dark:text-white/70 dark:hover:bg-rose-400/10 dark:hover:text-rose-300">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></svg>
                 Sign out
               </button>

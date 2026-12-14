@@ -114,7 +114,7 @@ Prerequisites: Docker with the Compose plugin.
 
 ```bash
 cp .env.example .env
-# Edit .env: at minimum set DJANGO_SECRET_KEY and INBOUND_EMAIL_SECRET.
+# Edit .env: at minimum set DJANGO_SECRET_KEY, POSTGRES_PASSWORD and REDIS_PASSWORD.
 # GROQ_API_KEY is optional for a first run; without it, live LLM evaluation
 # is unavailable and the app should use its fallback path.
 
@@ -228,7 +228,7 @@ hosting platform's secret manager instead of a file. Never commit a real
 | `CELERY_CONCURRENCY` / `CELERY_LOG_LEVEL` | No | Worker parallelism and log verbosity. |
 | `GROQ_API_KEY` | For live evaluation | Server-side Groq key. Never expose it to the browser. Empty means no live LLM evaluation. |
 | `GROQ_MODEL` | No | Groq model name used for evaluation. |
-| `INBOUND_EMAIL_SECRET` | Yes for email intake | Shared secret expected in the `X-HireLens-Secret` webhook header. |
+| Per-workspace inbound secret | Yes for email intake | Owner rotates it in Settings; provider sends it in `X-HireLens-Secret`. Stored only as a hash. |
 | `NEXT_PUBLIC_API_URL` | Local / separate API host | Browser-visible API base URL, baked in at **build** time. Leave empty/unset in production on Vercel Services for same-origin `/api/*`. |
 | `NEXT_PUBLIC_DEMO_MODE` | No | `true` shows the seeded demo account box on the login page (local demo only). Leave unset/false in production. |
 | `CORS_ALLOWED_ORIGINS` | Yes | Comma-separated browser origins allowed to call the API. |
@@ -245,7 +245,7 @@ hosting platform's secret manager instead of a file. Never commit a real
 | `QSTASH_CURRENT_SIGNING_KEY` / `QSTASH_NEXT_SIGNING_KEY` | Free async mode | Verify signed QStash callbacks, including key rotation. |
 | `QSTASH_CALLBACK_URL` | Free async mode | Exact public HTTPS callback URL, ending `/api/internal/qstash/evaluate/`. |
 | `QSTASH_RETRIES` | No | QStash delivery retries. Default `3`. |
-| `DIRECT_UPLOAD_URL_EXPIRY_SECONDS` | No | Presigned R2/S3 PUT lifetime. Default `600`. |
+| `DIRECT_UPLOAD_URL_EXPIRY_SECONDS` | No | Presigned R2/S3 PUT lifetime. Default `180`, maximum `300`. |
 
 Future Gmail OAuth variables (`GOOGLE_OAUTH_CLIENT_ID` and friends) are
 documented as commented placeholders in `.env.example`. Nothing reads them
@@ -267,11 +267,11 @@ The steps are the same in outline for all of them:
    example `https://api.your-domain.example/api/inbound/email/`. (Confirm the
    exact path against the backend URL configuration before going live.)
 3. **Set the shared secret.** Generate a long random value, store it as
-   `INBOUND_EMAIL_SECRET` in the backend environment, and configure the
+   a per-workspace secret rotated by the owner in Settings, and configure the
    provider to send it on every webhook call in this header:
 
    ```http
-   X-HireLens-Secret: <the same value as INBOUND_EMAIL_SECRET>
+   X-HireLens-Secret: <per-workspace secret from Settings>
    ```
 
    Requests without a matching header must be rejected before any file is
@@ -483,7 +483,6 @@ eager evaluation rather than losing the candidate.
    - `DJANGO_DEBUG=false`
    - `DJANGO_ALLOWED_HOSTS=.vercel.app` plus any custom domain
    - `DATABASE_URL`
-   - `INBOUND_EMAIL_SECRET`
    - `INBOUND_EMAIL_DOMAIN`
    - all `AWS_*` R2 values above
    - all `QSTASH_*` values above
@@ -561,7 +560,7 @@ not required for the free deployment.
 2. Set production env vars in the Vercel project: `DJANGO_SECRET_KEY`,
    `DJANGO_DEBUG=false`, `DJANGO_ALLOWED_HOSTS=.vercel.app` (plus custom
    domain), `DATABASE_URL` (Neon pooled, `sslmode=require`),
-   `INBOUND_EMAIL_SECRET`, `INBOUND_EMAIL_DOMAIN`, `GROQ_API_KEY`, the
+   `INBOUND_EMAIL_DOMAIN`, `GROQ_API_KEY`, the
    `AWS_*` R2 values and the `QSTASH_*` values from the free-tier section.
    Leave `NEXT_PUBLIC_API_URL` and `REDIS_URL` unset.
    `VERCEL_URL` and `VERCEL_PROJECT_PRODUCTION_URL` hostnames are trusted

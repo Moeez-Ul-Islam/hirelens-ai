@@ -26,14 +26,15 @@ def _env_list(name, default=""):
     return [v.strip() for v in os.environ.get(name, default).split(",") if v.strip()]
 
 
-DEBUG = _env_bool("DJANGO_DEBUG", True)
+DEBUG = _env_bool("DJANGO_DEBUG", False)
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
 if not SECRET_KEY:
-    if not DEBUG:
-        raise ImproperlyConfigured(
-            "DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is false."
-        )
-    SECRET_KEY = "dev-only-insecure-key-change-me"
+    if DEBUG and _env_bool("ALLOW_INSECURE_DEV_SECRET", False):
+        SECRET_KEY = "dev-only-insecure-key-change-me"
+    else:
+        raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set.")
+if not DEBUG and (len(SECRET_KEY) < 32 or SECRET_KEY.startswith("change-me")):
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY must be a long random production secret.")
 
 # Hosts come from DJANGO_ALLOWED_HOSTS (comma separated; Django subdomain
 # wildcards such as ".vercel.app" or ".onrender.com" are supported).
@@ -75,6 +76,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "core.middleware.NoStoreApiMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -103,7 +105,10 @@ else:
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
 
 AUTH_PASSWORD_VALIDATORS = [
-    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 10}},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
 LANGUAGE_CODE = "en-us"
@@ -173,7 +178,7 @@ CSRF_TRUSTED_ORIGINS = _env_list(
 )
 for _host in list(ALLOWED_HOSTS):
     if _host.startswith("."):
-        _origin = f"https://*{_host}"
+        continue  # Never trust every subdomain for CSRF.
     elif _host not in ("localhost", "127.0.0.1", "*"):
         _origin = f"https://{_host}"
     else:
@@ -185,7 +190,7 @@ for _host in list(ALLOWED_HOSTS):
 # their edge and forward the original scheme, hence the proxy header trust.
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-    USE_X_FORWARDED_HOST = _env_bool("DJANGO_USE_X_FORWARDED_HOST", True)
+    USE_X_FORWARDED_HOST = _env_bool("DJANGO_USE_X_FORWARDED_HOST", False)
     SECURE_SSL_REDIRECT = _env_bool("DJANGO_SECURE_SSL_REDIRECT", True)
     # Platform health checks may arrive over plain HTTP internally.
     SECURE_REDIRECT_EXEMPT = [r"^api/health/?$"]
@@ -200,9 +205,9 @@ if not DEBUG:
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework.authentication.TokenAuthentication",
-        "rest_framework.authentication.SessionAuthentication",
+        "core.authentication.ExpiringTokenAuthentication",
     ],
+    "DEFAULT_THROTTLE_CLASSES": ["core.throttles.GeneralUserThrottle"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
@@ -238,7 +243,6 @@ GROQ_OUTPUT_COST_PER_1M_USD = float(os.environ.get("GROQ_OUTPUT_COST_PER_1M_USD"
 WORKSPACE_DAILY_EVAL_LIMIT = int(os.environ.get("WORKSPACE_DAILY_EVAL_LIMIT", "100"))
 WORKSPACE_DAILY_TOKEN_LIMIT = int(os.environ.get("WORKSPACE_DAILY_TOKEN_LIMIT", "500000"))
 WORKSPACE_DAILY_COST_LIMIT_USD = float(os.environ.get("WORKSPACE_DAILY_COST_LIMIT_USD", "0"))
-INBOUND_EMAIL_SECRET = os.environ.get("INBOUND_EMAIL_SECRET", "")
 INBOUND_EMAIL_DOMAIN = os.environ.get("INBOUND_EMAIL_DOMAIN", "inbound.hirelens.local")
 
 # Free-tier async dispatch through Upstash QStash. When token, callback URL
@@ -261,4 +265,45 @@ QSTASH_CLOCK_TOLERANCE_SECONDS = int(os.environ.get("QSTASH_CLOCK_TOLERANCE_SECO
 # A running request older than this may be reclaimed by a QStash retry if the
 # original callback process died before recording completion/failure.
 EVALUATION_REQUEST_STALE_SECONDS = int(os.environ.get("EVALUATION_REQUEST_STALE_SECONDS", "900"))
-DIRECT_UPLOAD_URL_EXPIRY_SECONDS = int(os.environ.get("DIRECT_UPLOAD_URL_EXPIRY_SECONDS", "600"))
+DIRECT_UPLOAD_URL_EXPIRY_SECONDS = min(300, int(os.environ.get("DIRECT_UPLOAD_URL_EXPIRY_SECONDS", "180")))
+
+
+# Security hardening
+ENABLE_DJANGO_ADMIN = _env_bool("ENABLE_DJANGO_ADMIN", DEBUG)
+API_TOKEN_TTL_DAYS = int(os.environ.get("API_TOKEN_TTL_DAYS", "7"))
+TRUST_X_FORWARDED_FOR = _env_bool("TRUST_X_FORWARDED_FOR", False)
+GROQ_ENABLED = _env_bool("GROQ_ENABLED", True)
+GLOBAL_DAILY_EVAL_LIMIT = int(os.environ.get("GLOBAL_DAILY_EVAL_LIMIT", "500"))
+GLOBAL_DAILY_TOKEN_LIMIT = int(os.environ.get("GLOBAL_DAILY_TOKEN_LIMIT", "2000000"))
+GLOBAL_DAILY_COST_LIMIT_USD = float(os.environ.get("GLOBAL_DAILY_COST_LIMIT_USD", "0"))
+EVALUATION_COOLDOWN_SECONDS = int(os.environ.get("EVALUATION_COOLDOWN_SECONDS", "60"))
+MAX_EXTRACTED_TEXT_CHARS = int(os.environ.get("MAX_EXTRACTED_TEXT_CHARS", "200000"))
+MAX_PDF_PAGES = int(os.environ.get("MAX_PDF_PAGES", "50"))
+MAX_DOCX_ENTRIES = int(os.environ.get("MAX_DOCX_ENTRIES", "200"))
+MAX_DOCX_UNCOMPRESSED_BYTES = int(os.environ.get("MAX_DOCX_UNCOMPRESSED_BYTES", str(50*1024*1024)))
+MAX_DOCX_XML_BYTES = int(os.environ.get("MAX_DOCX_XML_BYTES", str(20*1024*1024)))
+MAX_INBOUND_ATTACHMENTS = int(os.environ.get("MAX_INBOUND_ATTACHMENTS", "5"))
+MAX_INBOUND_TOTAL_BYTES = int(os.environ.get("MAX_INBOUND_TOTAL_BYTES", str(20*1024*1024)))
+EMAIL_BACKEND = os.environ.get("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend" if DEBUG else "django.core.mail.backends.smtp.EmailBackend")
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "no-reply@hirelens.local")
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", True)
+FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "http://localhost:3000" if DEBUG else "")
+
+def _validate_provider_url(name, value, allowed_suffixes):
+    if not value:
+        return
+    parsed = urlparse(value)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not any(host == suffix or host.endswith("." + suffix) for suffix in allowed_suffixes):
+        raise ImproperlyConfigured(f"{name} must be an HTTPS URL on an allowlisted host.")
+
+_validate_provider_url("GROQ_API_URL", GROQ_API_URL, ("api.groq.com",))
+_validate_provider_url("QSTASH_API_URL", QSTASH_API_URL, ("upstash.io",))
+if AWS_S3_ENDPOINT_URL and not (DEBUG and AWS_S3_ENDPOINT_URL.startswith("http://localhost")):
+    _parsed_storage = urlparse(AWS_S3_ENDPOINT_URL)
+    if _parsed_storage.scheme != "https":
+        raise ImproperlyConfigured("AWS_S3_ENDPOINT_URL must use HTTPS.")

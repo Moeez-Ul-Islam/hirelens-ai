@@ -1,20 +1,18 @@
-Django==5.1.3
-djangorestframework==3.15.2
+Django==5.2.20
+djangorestframework==3.18.3
 django-cors-headers==4.6.0
 dj-database-url==2.2.0
 psycopg[binary]==3.2.3
-# Pinned together: celery 5.4 + kombu 5.4.2 + redis-py 5.2.1 are a tested
-# compatible set. Letting kombu float to 5.7 breaks redis-py 5.2.1
-# (kombu 5.7 requires redis-py >= 6.1) and failed CI on first run.
-celery==5.4.0
-kombu==5.4.2
-redis==5.2.1
+# Celery/Kombu/redis-py pinned as a compatible set.
+celery==5.6.3
+kombu==5.6.2
+redis==6.4.0
 whitenoise==6.12.0
 django-storages[s3]==1.14.6
 boto3==1.44.23
-pypdf==5.1.0
+pypdf==6.21.4
 python-docx==1.1.2
 httpx==0.28.1
 pydantic==2.10.4
-python-dotenv==1.0.1
-gunicorn==23.0.0
+python-dotenv==1.2.2
+gunicorn==25.3.0

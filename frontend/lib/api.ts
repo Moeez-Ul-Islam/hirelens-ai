@@ -25,12 +25,30 @@ const TOKEN_KEY = "hirelens_token";
 
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(TOKEN_KEY);
+  try {
+    // Purge any token persisted by older builds; tokens live only for the
+    // tab session now, never in localStorage.
+    window.localStorage.removeItem(TOKEN_KEY);
+    return window.sessionStorage.getItem(TOKEN_KEY);
+  } catch { return null; }
 }
 export function setToken(token: string | null) {
   if (typeof window === "undefined") return;
-  if (token) window.localStorage.setItem(TOKEN_KEY, token);
-  else window.localStorage.removeItem(TOKEN_KEY);
+  try {
+    window.localStorage.removeItem(TOKEN_KEY);
+    if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
+    else window.sessionStorage.removeItem(TOKEN_KEY);
+  } catch { /* storage unavailable */ }
+}
+
+function downloadFilename(disposition: string | null): string {
+  if (disposition) {
+    const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    if (utf8) { try { return decodeURIComponent(utf8[1]); } catch { /* fall through */ } }
+    const plain = /filename="?([^";]+)"?/i.exec(disposition);
+    if (plain) return plain[1];
+  }
+  return "resume";
 }
 
 export class ApiError extends Error {
@@ -94,6 +112,9 @@ export const api = {
   login: (body: { email: string; password: string }) =>
     request<AuthResponse>("/api/auth/login", { method: "POST", body: JSON.stringify(body) }),
   me: () => request<{ user: AuthResponse["user"]; workspace: AuthResponse["workspace"]; role?: string }>("/api/auth/me"),
+  // Revoke the token server-side. Callers must invoke this while the token
+  // is still stored, then clear local state regardless of the outcome.
+  logout: () => request<unknown>("/api/auth/logout", { method: "POST", body: JSON.stringify({}) }),
 
   dashboard: () => request<DashboardStats>("/api/dashboard/stats"),
 
@@ -104,6 +125,34 @@ export const api = {
     return asList(await request<Candidate[] | { results: Candidate[] }>(`/api/candidates/${qs ? `?${qs}` : ""}`));
   },
   candidate: (id: string) => request<Candidate>(`/api/candidates/${id}/`),
+  // Authenticated resume download: the file is private, so fetch it as a
+  // blob with the Authorization header instead of linking to a raw URL.
+  downloadResume: async (id: string | number): Promise<void> => {
+    const token = getToken();
+    let res: Response;
+    try {
+      res = await fetch(`${API_URL}/api/candidates/${encodeURIComponent(String(id))}/resume/download/`, {
+        headers: token ? { Authorization: `Token ${token}` } : {},
+      });
+    } catch {
+      throw new ApiError(errorMessage(null, 0), 0);
+    }
+    if (!res.ok) {
+      let data: unknown = null;
+      const text = await res.text().catch(() => "");
+      if (text) { try { data = JSON.parse(text); } catch { data = text; } }
+      throw new ApiError(errorMessage(data, res.status), res.status);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = downloadFilename(res.headers.get("Content-Disposition"));
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
   updateCandidateStatus: (id: string | number, status: string) =>
     request<Candidate>(`/api/candidates/${id}/`, { method: "PATCH", body: JSON.stringify({ status }) }),
   evaluateCandidate: (id: string | number) =>

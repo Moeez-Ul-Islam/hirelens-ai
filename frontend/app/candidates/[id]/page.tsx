@@ -100,7 +100,10 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
   const projects = (profile?.projects || []).map((p) =>
     typeof p === "string" ? p : [p.name || p.title, p.description].filter(Boolean).join(" — "),
   ).filter(Boolean);
-  const resumeUrl = candidate?.resume?.file_url || candidate?.resume?.url || candidate?.resume?.file;
+  const downloadResume = () => run("download", async () => {
+    await api.downloadResume(id);
+    return "Resume download started.";
+  });
 
   return (
     <Shell>
@@ -144,9 +147,9 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
                   )}
                 </select>
               </div>
-              {resumeUrl && (
-                <a href={resumeUrl} target="_blank" rel="noreferrer" className={btnGhost}>Open resume file</a>
-              )}
+              <button type="button" onClick={() => void downloadResume()} disabled={busy !== null} className={btnGhost}>
+                {busy === "download" ? "Downloading…" : "Download resume"}
+              </button>
             </div>
             {notice && <p role="status" className="mt-4 rounded-lg bg-accent-faint px-3.5 py-2.5 text-sm text-accent-dark ring-1 ring-inset ring-accent/20 dark:bg-accent/10 dark:text-teal-200">{notice}</p>}
             {actionError && <p role="alert" className="mt-4 rounded-lg bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700 ring-1 ring-inset ring-rose-200 dark:bg-rose-400/10 dark:text-rose-300 dark:ring-rose-400/25">{actionError}</p>}

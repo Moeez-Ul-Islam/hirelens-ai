@@ -127,7 +127,7 @@ def verify_qstash_signature(signature, raw_body, expected_url, now=None):
         return False
     if payload.get("iss") != "Upstash":
         return False
-    if expected_url and payload.get("sub") != expected_url:
+    if not expected_url or payload.get("sub") != expected_url:
         return False
     body_hash = _b64url_encode(hashlib.sha256(raw_body or b"").digest())
     supplied_hash = str(payload.get("body") or "").rstrip("=")
