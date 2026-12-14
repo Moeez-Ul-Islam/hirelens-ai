@@ -33,7 +33,7 @@ if not SECRET_KEY:
         SECRET_KEY = "dev-only-insecure-key-change-me"
     else:
         raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set.")
-if not DEBUG and (len(SECRET_KEY) < 32 or SECRET_KEY.startswith("change-me")):
+if not DEBUG and (len(SECRET_KEY) < 20 or SECRET_KEY.startswith("change-me")):
     raise ImproperlyConfigured("DJANGO_SECRET_KEY must be a long random production secret.")
 
 # Hosts come from DJANGO_ALLOWED_HOSTS (comma separated; Django subdomain

@@ -1,16 +1,10 @@
 from django.core.management import call_command
 from django.core.management.base import BaseCommand
-from django.db import connection
 
 class Command(BaseCommand):
-    help = "Run migrations under a PostgreSQL advisory lock when available."
+    help = "Run migrations (name kept for entrypoint compatibility)."
     def handle(self, *args, **options):
-        if connection.vendor == "postgresql":
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_lock(%s)", [918273645])
-                try:
-                    call_command("migrate", interactive=False, verbosity=1)
-                finally:
-                    cursor.execute("SELECT pg_advisory_unlock(%s)", [918273645])
-        else:
-            call_command("migrate", interactive=False, verbosity=1)
+        # Neon pooled connections are transaction-pooled, so session-level
+        # advisory locks are unsafe there. Django migrations are idempotent
+        # and this pilot runs a single backend service instance.
+        call_command("migrate", interactive=False, verbosity=1)

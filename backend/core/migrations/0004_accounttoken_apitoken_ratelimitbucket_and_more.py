@@ -5,6 +5,20 @@ from django.conf import settings
 from django.db import migrations, models
 
 
+def dedupe_resume_hashes(apps, schema_editor):
+    Resume = apps.get_model("core", "Resume")
+    seen = set()
+    duplicates = []
+    for resume in Resume.objects.exclude(sha256="").order_by("workspace_id", "sha256", "created_at", "id").iterator():
+        key = (resume.workspace_id, resume.sha256)
+        if key in seen:
+            duplicates.append(resume.pk)
+        else:
+            seen.add(key)
+    if duplicates:
+        Resume.objects.filter(pk__in=duplicates).delete()
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -72,6 +86,7 @@ class Migration(migrations.Migration):
             name='role',
             field=models.CharField(choices=[('owner', 'Owner'), ('member', 'Member'), ('viewer', 'Viewer')], default='member', max_length=20),
         ),
+        migrations.RunPython(dedupe_resume_hashes, migrations.RunPython.noop),
         migrations.AddConstraint(
             model_name='resume',
             constraint=models.UniqueConstraint(condition=models.Q(('sha256', ''), _negated=True), fields=('workspace', 'sha256'), name='unique_resume_hash_per_workspace'),
