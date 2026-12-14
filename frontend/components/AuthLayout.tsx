@@ -1,6 +1,7 @@
 "use client";
 import type { ReactNode } from "react";
-import { DarkToggle, Logo } from "./Shell";
+import { Logo } from "./Logo";
+import { DarkToggle } from "./Shell";
 
 const POINTS = [
   ["Evidence first", "Key qualities are reported with the resume evidence behind them."],
@@ -14,7 +15,7 @@ export default function AuthLayout({ title, subtitle, children }: { title: strin
       <section className="relative m-3 hidden overflow-hidden rounded-[28px] bg-ink p-10 text-white shadow-lift lg:flex lg:flex-col dark:ring-1 dark:ring-white/10" aria-label="About HireLens AI">
         <div className="pointer-events-none absolute -right-32 -top-32 h-96 w-96 rounded-full bg-accent/35 blur-3xl" aria-hidden />
         <div className="pointer-events-none absolute -bottom-40 -left-24 h-96 w-96 rounded-full bg-teal-400/15 blur-3xl" aria-hidden />
-        <div className="relative"><Logo light /></div>
+        <div className="relative"><Logo light size="lg" /></div>
         <div className="relative mt-auto max-w-lg">
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-teal-300">Hiring, with evidence</p>
           <h2 className="mt-4 text-[42px] font-semibold leading-[1.05] tracking-tight">Read less.<br />Decide better.</h2>

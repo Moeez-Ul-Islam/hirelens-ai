@@ -3,6 +3,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { useAuth } from "@/lib/auth";
+import { Logo, LogoMark } from "./Logo";
 import { Avatar, Spinner } from "./ui";
 
 const NAV = [
@@ -12,21 +13,6 @@ const NAV = [
   { href: "/jobs", label: "Jobs", icon: "M20 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2zM16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2" },
   { href: "/settings", label: "Settings", icon: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" },
 ];
-
-export function Logo({ compact = false, light = false }: { compact?: boolean; light?: boolean }) {
-  return (
-    <span className="inline-flex items-center gap-2.5">
-      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-accent to-[#0a4f43] text-white shadow-lift" aria-hidden>
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.8-3.8M8.5 11l2 2 3.5-4" /></svg>
-      </span>
-      {!compact && (
-        <span className={`text-[17px] font-semibold tracking-tight ${light ? "text-white" : "text-ink dark:text-white"}`}>
-          HireLens <span className={light ? "text-teal-300" : "text-accent"}>AI</span>
-        </span>
-      )}
-    </span>
-  );
-}
 
 export function DarkToggle() {
   const [dark, setDark] = useState(false);
@@ -146,7 +132,7 @@ export default function Shell({ children }: { children: ReactNode }) {
 
       <main id="main" className="mx-auto w-full max-w-7xl flex-1 animate-fade-up px-4 pb-14 pt-8 sm:px-6 sm:pt-10 lg:px-8">{children}</main>
       <footer className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-6 pb-8 text-xs text-muted dark:text-white/45 lg:px-8">
-        <span>HireLens AI · Evidence based hiring decisions</span>
+        <span className="inline-flex items-center gap-2"><LogoMark className="h-6 w-6" /><span>HireLens AI · Evidence based hiring decisions</span></span>
         <span className="truncate">{workspaceName}</span>
       </footer>
     </div>
