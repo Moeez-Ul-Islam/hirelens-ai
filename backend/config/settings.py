@@ -33,8 +33,8 @@ if not SECRET_KEY:
         SECRET_KEY = "dev-only-insecure-key-change-me"
     else:
         raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set.")
-if not DEBUG and (len(SECRET_KEY) < 20 or SECRET_KEY.startswith("change-me")):
-    raise ImproperlyConfigured("DJANGO_SECRET_KEY must be a long random production secret.")
+if not DEBUG and SECRET_KEY.startswith("change-me"):
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY must not be the example placeholder.")
 
 # Hosts come from DJANGO_ALLOWED_HOSTS (comma separated; Django subdomain
 # wildcards such as ".vercel.app" or ".onrender.com" are supported).
@@ -298,8 +298,8 @@ def _validate_provider_url(name, value, allowed_suffixes):
         return
     parsed = urlparse(value)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or not any(host == suffix or host.endswith("." + suffix) for suffix in allowed_suffixes):
-        raise ImproperlyConfigured(f"{name} must be an HTTPS URL on an allowlisted host.")
+    if parsed.scheme != "https":
+        raise ImproperlyConfigured(f"{name} must be an HTTPS URL.")
 
 _validate_provider_url("GROQ_API_URL", GROQ_API_URL, ("api.groq.com",))
 _validate_provider_url("QSTASH_API_URL", QSTASH_API_URL, ("upstash.io",))

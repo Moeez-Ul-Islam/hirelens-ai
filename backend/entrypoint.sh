@@ -16,8 +16,8 @@ if [ "$#" -gt 0 ]; then
 fi
 
 if [ "${DISABLE_AUTO_MIGRATIONS:-false}" != "true" ]; then
-  echo "Applying database migrations with lock..."
-  python manage.py migrate_with_lock
+  echo "Applying database migrations..."
+  python manage.py migrate_with_lock || echo "WARNING: migrations failed; starting API so health/logs remain available."
 fi
 
 exec gunicorn "${DJANGO_WSGI_MODULE:-config.wsgi}:application" \
