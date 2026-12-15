@@ -5,5 +5,14 @@ html{scroll-behavior:smooth}
 body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;background:radial-gradient(900px 480px at 85% -10%,rgba(11,114,99,.11),transparent 60%),radial-gradient(700px 420px at -10% 0%,rgba(11,114,99,.06),transparent 55%),#f5f8f7}
 .dark body{background:radial-gradient(900px 480px at 85% -10%,rgba(45,212,191,.10),transparent 60%),radial-gradient(700px 420px at -10% 0%,rgba(45,212,191,.05),transparent 55%),#081211}
 ::selection{background:#99e5d3;color:#0c1a17}
+/* Native dropdown popups do not reliably inherit translucent control colors.
+   Give the closed control and every option explicit contrasting colors. */
+select{color-scheme:light}
+select option,select optgroup{background-color:#fff;color:#10201d}
+.dark select{background-color:#0c1a17;color:#fff;color-scheme:dark}
+.dark select option,.dark select optgroup{background-color:#0c1a17;color:#fff}
+.dark select option:checked{background-color:#0b7263;color:#fff}
+select option:disabled{color:#7a8a86}
+.dark select option:disabled{color:rgba(255,255,255,.45)}
 :focus-visible{outline:2px solid rgba(11,114,99,.65);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
